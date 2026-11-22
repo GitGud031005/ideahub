@@ -116,14 +116,7 @@
   overflow: hidden; background: #17211d; color: #f0f4ed;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
-.call :is(button, a):focus-visible { outline-color: #b0e9c0 }
-.callHeader {
-  display: flex; align-items: center; justify-content: space-between; gap: 16px;
-  padding: 12px clamp(14px, 3vw, 34px);
-  border-bottom: 1px solid #34433a;
-}
-.callHeading { min-width: 0 }
-.callActions { display: flex; flex-shrink: 0; align-items: center; gap: 7px }
+.call :is(button, a, select):focus-visible { outline: 2px solid #b0e9c0; outline-offset: 2px }
 .linkShare { position: relative; flex-shrink: 0 }
 .lobbyHeader .rosterButton { color: var(--green); background: #fff; border-color: var(--line) }
 .lobbyHeader .rosterButton:hover { background: #e9eee5 }
@@ -132,17 +125,18 @@
   padding: 7px 9px; border-radius: 7px; background: #d4ebd8; color: #193b26;
   font-size: 12px; white-space: nowrap; box-shadow: 0 2px 12px #0a130e36;
 }
+.callFooter .linkStatus { top: auto; bottom: calc(100% + 7px) }
 .linkField {
   box-sizing: border-box; width: 100%; min-height: 44px; margin-top: 10px;
   padding: 8px 10px; border: 1px solid #53695b; border-radius: 8px;
   background: #15221a; color: #f0f4ed; font-size: 16px;
 }
 .callHeading h1 {
-  font-size: clamp(16px, 2vw, 23px); font-weight: 650;
+  font-size: 15px; font-weight: 650;
   line-height: 1.25; letter-spacing: -.025em;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.callMeta { display: flex; align-items: center; gap: 7px; color: #ccd8ce; font-size: 12px; padding-top: 5px; white-space: nowrap }
+.callMeta { display: flex; align-items: center; gap: 7px; color: #ccd8ce; font-size: 12px; padding-top: 3px; white-space: nowrap }
 .connectedDot, .speakingDot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: #9ee2ac }
 .elapsed { margin-left: 7px; padding-left: 12px; border-left: 1px solid #55665a; font-variant-numeric: tabular-nums }
 .rosterButton, .iconButton {
@@ -153,7 +147,7 @@
 }
 .rosterButton:hover, .iconButton:hover { background: #384b3e }
 .warning {
-  display: flex; align-items: center; gap: 10px; margin: 8px clamp(12px, 3vw, 34px) 0;
+  display: flex; align-items: center; gap: 10px; width: min(100%, 560px);
   padding: 8px 12px; border-radius: 8px; background: #f6e6bb; color: #513a14; font-size: 13px;
 }
 .warning svg { flex: 0 0 auto }
@@ -210,22 +204,26 @@
   padding: 8px clamp(9px, 2vw, 24px);
 }
 .presentation {
-  display: grid; min-height: 0; min-width: 0; grid-template-rows: auto minmax(0, 1fr);
+  position: relative; display: grid; min-height: 0; min-width: 0; grid-template-rows: minmax(0, 1fr);
   overflow: hidden; border: 1px solid #3a5143; border-radius: 11px; background: #101713;
 }
-.presentationBar {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px;
-  padding: 3px 7px 3px 11px; background: #24332b; color: #f0f4ed;
+.presenterOverlay, .zoomControls {
+  position: absolute; z-index: 1; max-width: calc(100% - 16px);
+  border: 1px solid #67796d; border-radius: 9px; background: #17211df0; color: #f0f4ed;
 }
-.presentationBar p { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 650; min-width: 0 }
-.presentationBar p svg { flex-shrink: 0 }
-.presentationBar p span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.presentationBar select {
-  width: fit-content; max-width: 100%; min-width: 0; min-height: 44px;
-  background: #26352d; color: inherit; border: 1px solid #506056;
+.presenterOverlay { inset: 8px auto auto 8px }
+.presenterOverlay p { display: flex; align-items: center; gap: 7px; padding: 6px 9px; font-size: 12px; font-weight: 650 }
+.presenterOverlay p svg { flex-shrink: 0 }
+.presenterOverlay p span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.presenterOverlay select {
+  display: block; max-width: 100%; min-height: 44px;
+  background: #26352d; color: inherit; border: 0;
   border-radius: 7px; padding: 0 6px; font: inherit; font-size: 13px;
 }
-.zoomControls { display: flex; align-items: center; gap: 2px }
+.zoomControls { inset: auto 8px 8px auto; display: flex; align-items: center; gap: 2px; padding-inline: 2px }
+@media (hover: hover) and (pointer: fine) {
+  .presentation:not(:hover):not(:focus-within) :is(.presenterOverlay, .zoomControls) { opacity: 0; pointer-events: none }
+}
 .zoomControls button {
   display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
   border: 0; border-radius: 7px; background: transparent; color: #f0f4ed;
@@ -253,10 +251,18 @@
 
 .callFooter {
   display: grid; justify-items: center; gap: 8px; flex: 0 0 auto;
-  padding: 9px 10px max(10px, env(safe-area-inset-bottom));
+  padding: 8px clamp(10px, 2vw, 24px) max(8px, env(safe-area-inset-bottom));
   border-top: 1px solid #34433a; background: #17211d;
 }
+.callToolbar {
+  display: grid; align-items: center; gap: 8px; width: 100%;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 375px) minmax(0, 1fr);
+  grid-template-areas: "heading controls actions";
+}
+.callHeading { grid-area: heading; min-width: 0 }
+.callActions { grid-area: actions; justify-self: end; display: flex; align-items: center; gap: 7px }
 .controls {
+  grid-area: controls;
   width: min(100%, 375px); display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
   gap: 7px;
 }
@@ -336,7 +342,6 @@
   .grid[data-count="2"] > .tile { max-height: 27dvh }
 }
 @media (orientation: landscape) and (max-height: 460px) {
-  .callHeader { padding-block: 5px }
   .callFooter { padding-block: 5px max(5px, env(safe-area-inset-bottom)) }
   .controls .control, .leave { min-height: 44px }
   .stage { padding-block: 8px }
@@ -346,14 +351,15 @@
   .presentationLayout { gap: 5px; padding-block: 5px }
   .presentationPeople .tile { height: 62px; --avatar-size: 27px }
 }
-@media (max-width: 420px) {
-  .presentationBar { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 3px 5px }
-  .presentationBar p { min-height: 22px }
-  .zoomControls { justify-self: end }
+@media (max-width: 760px) {
+  .callToolbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "controls controls" "heading actions";
+    row-gap: 6px;
+  }
+  .controls { justify-self: center }
 }
 @media (max-width: 360px) {
-  .callHeader { gap: 8px }
-  .callActions .linkShare .rosterButton { flex-direction: column; gap: 1px; padding: 3px 6px; font-size: 10px }
   .callMeta { gap: 4px }
   .elapsed { margin-left: 3px; padding-left: 6px }
   .controls .control, .leave { padding-inline: 3px; font-size: 10px }

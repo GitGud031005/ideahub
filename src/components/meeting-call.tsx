@@ -208,27 +208,6 @@ export function MeetingCall({ title, user, credentials, mic, camera, received, s
   }
 
   return <section className={styles.call}>
-    <header className={styles.callHeader}>
-      <div className={styles.callHeading}>
-        <h1>{title}</h1>
-        <p className={styles.callMeta}>{connected ? <>
-          <span className={styles.connectedDot} aria-hidden="true" /> Đang họp
-          <span className={styles.elapsed} role="timer" aria-label="Thời gian đã họp">{countdown(Math.max(0, Math.floor((serverNow - row.startedAt!) / 1000)))}</span>
-        </> : <span role="status">{label}</span>}</p>
-      </div>
-      <div className={styles.callActions}>
-        <MeetingLinkShare title={title} />
-        <button type="button" className={styles.rosterButton} aria-label={`Người tham gia (${participants.length})`}
-          onClick={() => roster.current?.showModal()} disabled={!participants.length}>
-          <UsersRound size={20} aria-hidden="true" /><span>{participants.length}</span>
-        </button>
-      </div>
-    </header>
-    {clock.warning && <aside className={styles.warning}>
-      <Clock3 size={18} aria-hidden="true" />
-      <p role="status">Phòng sẽ tự đóng khi hết giờ.</p>
-      <span aria-label="Thời gian còn lại" role="timer">{countdown(clock.remainingSeconds)}</span>
-    </aside>}
     <div className={styles.stageViewport} data-presenting={!!screen} tabIndex={screen ? undefined : 0}>
       <div className={screen ? styles.presentationLayout : styles.stage} role="region" aria-label="Video và màn hình chia sẻ">
         {screen && <MeetingPresentation key={screen.id} presenters={screens} presenterId={screen.id} selectPresenter={setPresenterId}>
@@ -265,6 +244,11 @@ export function MeetingCall({ title, user, credentials, mic, camera, received, s
       </div>
     </dialog>
     <footer className={styles.callFooter}>
+      {clock.warning && <aside className={styles.warning}>
+        <Clock3 size={18} aria-hidden="true" />
+        <p role="status">Phòng sẽ tự đóng khi hết giờ.</p>
+        <span aria-label="Thời gian còn lại" role="timer">{countdown(clock.remainingSeconds)}</span>
+      </aside>}
       {connected && room && !room.canPlaybackAudio && <button className={styles.audioStart} onClick={() => {
         setError("");
         void room.startAudio().catch(() => setError("Chạm lại để bật âm thanh."));
@@ -273,16 +257,32 @@ export function MeetingCall({ title, user, credentials, mic, camera, received, s
         <p role="alert">{error}</p>
         <button type="button" aria-label="Đóng thông báo" onClick={() => setError("")}><X size={17} aria-hidden="true" /></button>
       </div>}
-      <div className={styles.controls} role="group" aria-label="Điều khiển cuộc họp">
-        <MeetingControl icon={local?.isMicrophoneEnabled ? Mic : MicOff} label="Mic" pressed={!!local?.isMicrophoneEnabled}
-          disabled={!connected || pending} onClick={() => void toggle("microphone")} />
-        <MeetingControl icon={local?.isCameraEnabled ? Camera : CameraOff} label="Camera" pressed={!!local?.isCameraEnabled}
-          disabled={!connected || pending} onClick={() => void toggle("camera")} />
-        <MeetingControl icon={MonitorUp} label="Trình chiếu" pressed={!!local?.isScreenShareEnabled}
-          disabled={!connected || pending} onClick={() => void toggle("screen")} />
-        <a className={styles.leave} href="/" onClick={() => { terminated.current = true; if (room) stopLocal(room); }}>
-          <PhoneOff size={20} aria-hidden="true" /> <span>Rời phòng</span>
-        </a>
+      <div className={styles.callToolbar}>
+        <div className={styles.callHeading}>
+          <h1>{title}</h1>
+          <p className={styles.callMeta}>{connected ? <>
+            <span className={styles.connectedDot} aria-hidden="true" /> Đang họp
+            <span className={styles.elapsed} role="timer" aria-label="Thời gian đã họp">{countdown(Math.max(0, Math.floor((serverNow - row.startedAt!) / 1000)))}</span>
+          </> : <span role="status">{label}</span>}</p>
+        </div>
+        <div className={styles.controls} role="group" aria-label="Điều khiển cuộc họp">
+          <MeetingControl icon={local?.isMicrophoneEnabled ? Mic : MicOff} label="Mic" pressed={!!local?.isMicrophoneEnabled}
+            disabled={!connected || pending} onClick={() => void toggle("microphone")} />
+          <MeetingControl icon={local?.isCameraEnabled ? Camera : CameraOff} label="Camera" pressed={!!local?.isCameraEnabled}
+            disabled={!connected || pending} onClick={() => void toggle("camera")} />
+          <MeetingControl icon={MonitorUp} label="Trình chiếu" pressed={!!local?.isScreenShareEnabled}
+            disabled={!connected || pending} onClick={() => void toggle("screen")} />
+          <a className={styles.leave} href="/" onClick={() => { terminated.current = true; if (room) stopLocal(room); }}>
+            <PhoneOff size={20} aria-hidden="true" /> <span>Rời phòng</span>
+          </a>
+        </div>
+        <div className={styles.callActions}>
+          <MeetingLinkShare title={title} />
+          <button type="button" className={styles.rosterButton} aria-label={`Người tham gia (${participants.length})`}
+            onClick={() => roster.current?.showModal()} disabled={!participants.length}>
+            <UsersRound size={20} aria-hidden="true" /><span>{participants.length}</span>
+          </button>
+        </div>
       </div>
     </footer>
   </section>;

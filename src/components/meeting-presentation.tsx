@@ -59,7 +59,7 @@ export function MeetingPresentation({ children, presenters, presenterId, selectP
   }, [zoomTo]);
 
   return <section className={styles.presentation} aria-label="Phần trình chiếu">
-    <div className={styles.presentationBar}>
+    <div className={styles.presenterOverlay}>
       {presenters.length > 1
         ? <select aria-label="Chọn màn hình trình chiếu" value={presenterId} onChange={event => selectPresenter(event.target.value)}>
           {presenters.map(person => <option key={person.id} value={person.id}>Màn hình của {person.name}</option>)}
@@ -67,12 +67,6 @@ export function MeetingPresentation({ children, presenters, presenterId, selectP
         : <p title={`Màn hình của ${presenter?.name}`} aria-label={`Màn hình của ${presenter?.name}`}>
           <MonitorUp size={16} aria-hidden="true" /><span>{presenter?.name}</span>
         </p>}
-      <div className={styles.zoomControls} role="group" aria-label="Thu phóng trình chiếu">
-        <button type="button" aria-label="Thu nhỏ" disabled={zoom === FIT} onClick={() => zoomTo(zoom - STEP)}><Minus size={16} aria-hidden="true" /></button>
-        <output aria-label="Mức thu phóng">{zoom}%</output>
-        <button type="button" aria-label="Phóng to" disabled={zoom === MAX_ZOOM} onClick={() => zoomTo(zoom + STEP)}><Plus size={16} aria-hidden="true" /></button>
-        <button type="button" aria-label="Vừa khung" title="Vừa khung" disabled={zoom === FIT} onClick={() => zoomTo(FIT)}><Maximize size={16} aria-hidden="true" /></button>
-      </div>
     </div>
     <div ref={viewport} className={styles.presentationViewport} data-zoomed={zoom > FIT}
       role="region" tabIndex={zoom > FIT ? 0 : -1} aria-label="Màn hình trình chiếu"
@@ -90,6 +84,12 @@ export function MeetingPresentation({ children, presenters, presenterId, selectP
       }}
       onLostPointerCapture={() => { drag.current = null; }}>
       <div className={styles.presentationFrame} style={{ width: `${zoom}%`, height: `${zoom}%` }}>{children}</div>
+    </div>
+    <div className={styles.zoomControls} role="group" aria-label="Thu phóng trình chiếu">
+      <button type="button" aria-label="Thu nhỏ" disabled={zoom === FIT} onClick={() => zoomTo(zoom - STEP)}><Minus size={16} aria-hidden="true" /></button>
+      <output aria-label="Mức thu phóng">{zoom}%</output>
+      <button type="button" aria-label="Phóng to" disabled={zoom === MAX_ZOOM} onClick={() => zoomTo(zoom + STEP)}><Plus size={16} aria-hidden="true" /></button>
+      <button type="button" aria-label="Vừa khung" title="Vừa khung" disabled={zoom === FIT} onClick={() => zoomTo(FIT)}><Maximize size={16} aria-hidden="true" /></button>
     </div>
   </section>;
 }
