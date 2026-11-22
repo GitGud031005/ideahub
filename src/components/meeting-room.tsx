@@ -3,10 +3,10 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ArrowRight, Camera, CameraOff, Mic, MicOff, UsersRound, Video } from "lucide-react";
+import { ArrowLeft, Camera, CameraOff, Mic, MicOff, UsersRound, Video } from "lucide-react";
 import { ApiError, api } from "@/lib/api-client";
-import type { Author, Idea } from "@/lib/domain";
-import { MEETING_CAPACITY, meetingApi, type MeetingEndReason, type MeetingJoin, type MeetingStatus } from "@/lib/meeting";
+import type { Author } from "@/lib/domain";
+import { MEETING_API_PATH, MEETING_CAPACITY, type MeetingEndReason, type MeetingJoin, type MeetingStatus } from "@/lib/meeting";
 import { useAuth } from "./providers";
 import { MeetingAvatar, MeetingControl } from "./meeting-controls";
 import { MeetingLinkShare } from "./meeting-link-share";
@@ -26,17 +26,14 @@ function endMessage(reason: MeetingEndReason | null | undefined) {
   }
 }
 
-export function MeetingRoom({ id }: { id: string }) {
+const title = "Phòng họp";
+
+export function MeetingRoom() {
   const { user, ready, requestLogin } = useAuth();
-  const idea = useQuery({
-    queryKey: ["idea", id],
-    queryFn: ({ signal }) => api<Idea>(`/ideas/${encodeURIComponent(id)}`, { signal }),
-  });
-  const title = idea.data?.title || "Phòng họp";
   return <main className={styles.page}>
-    {ready && user ? <MemberRoom key={user.id} id={id} user={user} title={title} />
+    {ready && user ? <MemberRoom key={user.id} user={user} />
       : <div className={styles.lobby}>
-        <header className={styles.lobbyHeader}><Back id={id} /></header>
+        <header className={styles.lobbyHeader}><Back /></header>
         <section className={styles.accessCard}>
           <span className={styles.accessIcon}><Video size={24} aria-hidden="true" /></span>
           <h1>{title}</h1>
@@ -49,19 +46,18 @@ export function MeetingRoom({ id }: { id: string }) {
   </main>;
 }
 
-function Back({ id }: { id: string }) {
-  return <a className={styles.back} href={`/ideas/${encodeURIComponent(id)}`}>
-    <ArrowLeft size={17} aria-hidden="true" /> Quay lại thảo luận
+function Back() {
+  return <a className={styles.back} href="/">
+    <ArrowLeft size={17} aria-hidden="true" /> Quay lại trang chủ
   </a>;
 }
 
-function MemberRoom({ id, user, title }: { id: string; user: Author; title: string }) {
-  const path = meetingApi(id);
+function MemberRoom({ user }: { user: Author }) {
   const queryClient = useQueryClient();
-  const queryKey = ["meeting", id, user.id];
+  const queryKey = ["meeting", user.id];
   const status = useQuery({
     queryKey,
-    queryFn: ({ signal }) => api<MeetingStatus>(path, { signal }),
+    queryFn: ({ signal }) => api<MeetingStatus>(MEETING_API_PATH, { signal }),
     refetchInterval: 5000,
     refetchOnWindowFocus: "always",
     refetchOnReconnect: "always",
@@ -81,7 +77,6 @@ function MemberRoom({ id, user, title }: { id: string; user: Author; title: stri
   const creating = row?.phase === "creating";
   const canStart = !active && !closing && !creating && !!status.data?.canStart;
   const canPrepare = !status.isError && (active || canStart || creating);
-  const needsMembership = status.error instanceof ApiError && status.error.code === "NOT_JOINED";
   useEffect(() => {
     if (!canPrepare) stopPreview();
   }, [canPrepare, stopPreview]);
@@ -102,13 +97,13 @@ function MemberRoom({ id, user, title }: { id: string; user: Author; title: stri
     try {
       let target = row;
       if (canStart) {
-        const result = await api<MeetingStatus>(path, { method: "POST", body: JSON.stringify({ action: "start", afterId: row?.id ?? null }) });
+        const result = await api<MeetingStatus>(MEETING_API_PATH, { method: "POST", body: JSON.stringify({ action: "start", afterId: row?.id ?? null }) });
         queryClient.setQueryData(queryKey, result);
         target = result.session ?? undefined;
       }
       if (!target || target.phase !== "active") return;
       preview.stop();
-      const credentials = await api<MeetingJoin>(path, { method: "POST", body: JSON.stringify({ action: "join", sessionId: target.id }) });
+      const credentials = await api<MeetingJoin>(MEETING_API_PATH, { method: "POST", body: JSON.stringify({ action: "join", sessionId: target.id }) });
       await queryClient.cancelQueries({ queryKey, exact: true });
       queryClient.setQueryData(queryKey, credentials.status);
       setConnection({ credentials, mic, camera, received: Date.now() });
@@ -119,31 +114,26 @@ function MemberRoom({ id, user, title }: { id: string; user: Author; title: stri
   }
 
   const refreshRoom = useCallback(() => { void refresh(); }, [refresh]);
-  if (connection) return <MeetingCall {...connection} ideaId={id} user={user} title={title}
+  if (connection) return <MeetingCall {...connection} user={user} title={title}
     status={status.data} statusError={status.error} statusReceived={status.dataUpdatedAt}
     exit={onExit} refresh={refreshRoom} />;
 
   return <div className={styles.lobby}>
     <header className={styles.lobbyHeader}>
-      <Back id={id} />
-      {canPrepare && <MeetingLinkShare ideaId={id} title={title} />}
+      <Back />
+      {canPrepare && <MeetingLinkShare title={title} />}
     </header>
     <section className={canPrepare ? styles.lobbyLayout : styles.accessCard} aria-labelledby="meeting-title">
       <div className={styles.lobbyDetails}>
-        {title !== "Phòng họp" && <span className={styles.eyebrow}><Video size={16} aria-hidden="true" /> Phòng họp</span>}
         <h1 id="meeting-title">{title}</h1>
         {status.isPending && <p role="status">Đang tải phòng họp…</p>}
-        {status.isError && <p className={styles.notice} role="alert">{needsMembership ? "Bạn cần tham gia block này trước khi vào họp." : status.error.message}</p>}
-        {needsMembership && <a className={styles.primary} href={`/ideas/${encodeURIComponent(id)}`}>Mở thảo luận <ArrowRight size={17} aria-hidden="true" /></a>}
-        {status.isError && !needsMembership && <button className={styles.secondary} onClick={refreshRoom}>Thử lại</button>}
+        {status.isError && <><p className={styles.notice} role="alert">{status.error.message}</p><button className={styles.secondary} onClick={refreshRoom}>Thử lại</button></>}
         {closed && !message && <p>{endMessage(row.reason)}</p>}
         {closing && <p role="status">{row?.reason === "expired" || dismissed ? "Đã hết thời gian. Phòng đang đóng." : "Phòng đang đóng."}</p>}
         {creating && <p role="status">Đang mở phòng…</p>}
         {active && <p className={styles.members} role="status"><UsersRound size={17} aria-hidden="true" />
           {row.participants ? `${row.participants} / ${MEETING_CAPACITY} người trong phòng` : "Chưa có người trong phòng"}</p>}
         {canStart && !closed && <p>Bạn sẽ là người đầu tiên vào họp.</p>}
-        {!active && !closing && !creating && status.data && !canStart && !status.isError &&
-          <p>Chuyển block về Tiềm năng để bắt đầu cuộc họp mới.</p>}
         {message && <p className={styles.notice} role="alert">{message}</p>}
       </div>
       {canPrepare && <>

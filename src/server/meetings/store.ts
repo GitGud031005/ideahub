@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { MEETING_CLOSE_LEAD_MS, type MeetingEndReason, type MeetingPhase } from "@/lib/meeting";
-import type { DatabaseClient, DatabasePool } from "../postgres-repository";
-import { AppError, notFound } from "../errors";
+import type { DatabaseClient, DatabaseExecutor, DatabasePool } from "../postgres-repository";
+import { AppError } from "../errors";
 
 export interface MeetingRow {
   id: string;
-  idea_id: string;
   room_name: string;
   room_sid: string | null;
   phase: MeetingPhase;
@@ -20,6 +19,7 @@ export interface MeetingRow {
 }
 const sessions = "ideahub_private.meeting_sessions";
 const identities = "ideahub_private.meeting_issued_identities";
+const sharedRoomLock = 569920127;
 export const closingAt = (expiresAt: Date) => expiresAt.getTime() - MEETING_CLOSE_LEAD_MS;
 
 export class MeetingStore {
@@ -39,53 +39,39 @@ export class MeetingStore {
     } finally { client.release(broken); }
   }
 
-  async status(ideaId: string, userId: string) {
-    return this.transaction(async db => {
-      const archived = await this.membership(db, ideaId, userId, false);
-      return { archived, session: await this.latest(db, ideaId) };
-    });
+  async status() {
+    return this.latest(this.db);
   }
 
-  private async membership(db: DatabaseClient, ideaId: string, userId: string, lock: boolean) {
-    const { rows: [idea] } = await db.query<{ status: string }>(
-      `SELECT status FROM public.ideas WHERE id=$1 ${lock ? "FOR UPDATE" : "FOR KEY SHARE"}`, [ideaId]);
-    if (!idea) throw notFound();
-    const member = await db.query(
-      "SELECT 1 FROM public.memberships WHERE idea_id=$1 AND user_id=$2 FOR KEY SHARE", [ideaId, userId]);
-    if (!member.rowCount) throw new AppError(403, "NOT_JOINED", "Tham gia block để vào phòng họp");
-    return idea.status === "archived";
-  }
-
-  private async latest(db: DatabaseClient, ideaId: string) {
+  private async latest(db: DatabaseExecutor) {
     const { rows: [session] } = await db.query<MeetingRow>(
-      `SELECT * FROM ${sessions} WHERE idea_id=$1 ORDER BY sequence DESC LIMIT 1`, [ideaId]);
+      `SELECT * FROM ${sessions} WHERE idea_id IS NULL ORDER BY sequence DESC LIMIT 1`);
     return session ?? null;
   }
 
-  async reserve(ideaId: string, userId: string, afterId: string | null, clock: () => number) {
+  async reserve(userId: string, afterId: string | null, clock: () => number) {
     return this.transaction(async db => {
-      const archived = await this.membership(db, ideaId, userId, true);
-      const current = await this.latest(db, ideaId);
+      // Serialize read and insert even before the shared room has any sessions.
+      await db.query("SELECT pg_advisory_xact_lock($1::bigint)", [sharedRoomLock]);
+      const current = await this.latest(db);
       if (current && current.phase !== "closed") return current.id;
-      if (archived) throw new AppError(409, "MEETING_ARCHIVED", "Chuyển block về Tiềm năng để bắt đầu cuộc họp mới");
       if ((current?.id ?? null) !== afterId) throw new AppError(409, "MEETING_CHANGED", "Phiên họp vừa thay đổi. Tải lại trạng thái rồi thử lại");
       const id = randomUUID();
       await db.query(`INSERT INTO ${sessions}
-        (id,idea_id,room_name,opened_by,created_at,next_action_at) VALUES ($1,$2,$3,$4,$5,$5)`,
-      [id, ideaId, `ih-meeting-${id}`, userId, new Date(clock())]);
+        (id,room_name,opened_by,created_at,next_action_at) VALUES ($1,$2,$3,$4,$4)`,
+      [id, `ih-meeting-${id}`, userId, new Date(clock())]);
       return id;
     });
   }
 
-  async authorizeJoin(ideaId: string, userId: string, id: string, clock: () => number, record: boolean) {
+  async authorizeJoin(userId: string, id: string, clock: () => number, record: boolean) {
     return this.transaction(async db => {
-      const archived = await this.membership(db, ideaId, userId, false);
       const { rows: [session] } = await db.query<MeetingRow>(
-        `SELECT * FROM ${sessions} WHERE idea_id=$1 AND id=$2 FOR UPDATE`, [ideaId, id]);
+        `SELECT * FROM ${sessions} WHERE idea_id IS NULL AND id=$1 FOR UPDATE`, [id]);
       if (session?.phase !== "active" || !session.expires_at || clock() >= closingAt(session.expires_at))
         throw new AppError(409, "MEETING_ENDED", "Phiên này đã đóng hoặc đang đóng");
       if (record) await db.query(`INSERT INTO ${identities} (session_id,identity) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [id, userId]);
-      return { archived, session };
+      return session;
     });
   }
 

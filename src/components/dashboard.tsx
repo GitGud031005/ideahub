@@ -1,12 +1,13 @@
 "use client";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, Plus, Search } from "lucide-react";
+import { ArrowUpRight, Plus, Search, Video } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { api, ApiError } from "@/lib/api-client";
 import type { IdeasPage, IdeaView, UnreadCounts } from "@/lib/domain";
 import { relativeTime, messageTimeAgo } from "@/lib/format";
+import { MEETING_PATH } from "@/lib/meeting";
 import { CreateIdea } from "./create-idea";
 import { Hero } from "./hero";
 import { useAuth, useSession, useUi } from "./providers";
@@ -18,7 +19,7 @@ import { IdeaStatusIcon } from "./idea-status";
 import { IdeaNotificationIcon } from "./idea-notification-icon";
 import { SiteFooter } from "./site-footer";
 
-export function Dashboard() {
+export function Dashboard({ meetingEnabled = false }: { meetingEnabled?: boolean }) {
   const router = useRouter(), session = useSession(), { user, ready, requestLogin } = useAuth(), { dashboard, setDashboard } = useUi();
   const [create, setCreate] = useState(false), [query, setQuery] = useState(dashboard.search);
   const search = useRef<HTMLInputElement>(null), createButton = useRef<HTMLButtonElement>(null), restored = useRef(false);
@@ -75,7 +76,18 @@ export function Dashboard() {
   }
   const tabs: { value: IdeaView; label: string }[] = [{ value: "all", label: "Tất cả" }, { value: "new", label: "Mới" }, { value: "potential", label: "Tiềm năng" }, { value: "archived", label: "Lưu trữ" }, { value: "mine", label: "Của bạn" }];
   return <>
-    <header className="ih-header"><Link className="ih-logo" href="/" onClick={() => setDashboard({ search: "", view: "all", sort: "activity", scroll: 0 })} aria-label="IdeaHub — trang chủ">ideahub<span>.</span></Link><div className="ih-search"><Search size={16} aria-hidden="true"/><input ref={search} type="search" aria-label="Tìm kiếm ý tưởng" placeholder="Tìm một ý tưởng..." maxLength={120} value={dashboard.search} onChange={e => setDashboard(current => ({ ...current, search: e.target.value, scroll: 0 }))}/><kbd>/</kbd></div><div className="ih-header-actions"><button ref={createButton} className="ih-primary" aria-label="Tạo idea mới" disabled={!ready} onClick={() => requestLogin(() => setCreate(true), "/?new=1")}><Plus size={14} aria-hidden="true"/><span className="ih-create-label">Tạo idea mới</span></button><AccountMenu/></div></header>
+    <header className="ih-header">
+      <Link className="ih-logo" href="/" onClick={() => setDashboard({ search: "", view: "all", sort: "activity", scroll: 0 })} aria-label="IdeaHub — trang chủ">ideahub<span>.</span></Link>
+      <div className="ih-header-tools">
+        <div className="ih-search"><Search size={16} aria-hidden="true"/><input ref={search} type="search" aria-label="Tìm kiếm ý tưởng" placeholder="Tìm một ý tưởng..." maxLength={120} value={dashboard.search} onChange={e => setDashboard(current => ({ ...current, search: e.target.value, scroll: 0 }))}/><kbd>/</kbd></div>
+        {/* Load the room as a new document so its camera and microphone policy applies. */}
+        {meetingEnabled && <a className="ih-secondary ih-dashboard-meeting" href={MEETING_PATH} aria-label="Phòng họp" title="Phòng họp"><Video size={17} aria-hidden="true"/><span>Phòng họp</span></a>}
+      </div>
+      <div className="ih-header-actions">
+        <button ref={createButton} className="ih-primary" aria-label="Tạo idea mới" disabled={!ready} onClick={() => requestLogin(() => setCreate(true), "/?new=1")}><Plus size={14} aria-hidden="true"/><span className="ih-create-label">Tạo idea mới</span></button>
+        <AccountMenu/>
+      </div>
+    </header>
     <main className="ih-main"><Hero/><section aria-label="Các ý tưởng">
       <div className="ih-toolbar ih-personal-toolbar"><div ref={tabRow} className="ih-tabs" data-indicator={indicator ? "ready" : undefined} role="group" aria-label="Lọc ý tưởng">{tabs.map(tab => <button key={tab.value} className={`ih-tab${dashboard.view === tab.value ? " ih-active" : ""}`} aria-pressed={dashboard.view === tab.value} onClick={() => { const apply = () => setDashboard(current => ({ ...current, view: tab.value, scroll: 0 })); if (tab.value === "mine") requestLogin(apply); else apply(); }}>{(tab.value === "new" || tab.value === "potential" || tab.value === "archived") && <IdeaStatusIcon status={tab.value}/>}<span className="ih-tab-label">{tab.label}</span><span className="ih-tab-count">{counts?.[tab.value] ?? "—"}</span></button>)}{indicator && <span className="ih-tab-indicator" aria-hidden="true" style={{width:indicator.width,transform:`translateX(${indicator.left}px)`}}/>}</div><div className="ih-sort-label"><span>Sắp xếp</span><Select label="Sắp xếp ý tưởng" value={dashboard.sort} onChange={sort => setDashboard(current => ({ ...current, sort, scroll: 0 }))} options={[{ value: "activity", label: "Tin nhắn mới nhất" }, { value: "new", label: "Mới tạo nhất" }, { value: "popular", label: "Nhiều người tham gia" }]}/></div></div>
       {session.error ? <ErrorState error={session.error} retry={() => { session.refetch(); }}/>: ideas.error ? <ErrorState error={ideas.error} retry={() => { ideas.refetch(); }}/> : <><div ref={results} className={`ih-idea-results${ideas.isPlaceholderData ? " ih-results-pending" : ""}`} inert={ideas.isPlaceholderData} aria-busy={ideas.isPending || session.isPending || ideas.isPlaceholderData}>

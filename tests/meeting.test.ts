@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { decodeJwt, SignJWT } from "jose";
 import type { Account } from "../src/lib/domain";
@@ -13,7 +13,7 @@ import { embeddedPool } from "./helpers/postgres";
 const accounts: Account[] = Array.from({ length: 8 }, (_, index) => ({
   id: `member-${index}`, name: `Member ${index}`, username: `member${index}`, initial: "M",
 }));
-const [host, guest, outsider] = accounts;
+const [host, guest] = accounts;
 const input = { title: "Họp thử", description: "Thử vòng đời cuộc họp", category: "Khác", tags: [] } as const;
 type FakeRoom = { sid: string; identities: Set<string>; emptyAt: number | null };
 
@@ -108,11 +108,13 @@ test("meeting clock respects warning and hard deadline boundaries", () => {
 
 test("LiveKit grant only joins the named room under the account identity", async () => {
   const provider = new LiveKitMeetingProvider("wss://example.test", "test-key", "test-secret");
-  const { token } = await provider.issue("ih-meeting-a", host, 45);
+  const avatarUrl = "https://example.test/avatar.png";
+  const { token } = await provider.issue("ih-meeting-a", { ...host, avatarUrl }, 45);
   const claims = decodeJwt(token);
   assert.equal(claims.sub, host.id);
+  assert.equal(claims.metadata, avatarUrl);
   assert(claims.exp! - claims.nbf! <= 45);
-  assert.deepEqual(claims.video, { roomJoin: true, room: "ih-meeting-a", canSubscribe: true, canPublish: true, canPublishData: false });
+  assert.deepEqual(claims.video, { roomJoin: true, room: "ih-meeting-a", canSubscribe: true, canPublish: true, canPublishData: false, canUpdateOwnMetadata: false });
 });
 
 test("webhook signatures bind the issuer and the original request body", async () => {
@@ -134,14 +136,14 @@ test("one active session survives simultaneous starts, provider create timeout a
   try {
     f.provider.failCreateAfterWrite = true;
     const [first, second] = await Promise.all([
-      f.service.start(f.idea.id, host.id, null), f.service.start(f.idea.id, guest.id, null),
+      f.service.start(host.id, null), f.service.start(guest.id, null),
     ]);
     assert.equal(first.session?.id, second.session?.id);
     assert.equal(first.session?.phase, "creating");
     f.advance(1000);
     const restarted = new MeetingService(new MeetingStore(f.db.pool), f.provider, f.clock);
     assert(await restarted.workOne());
-    const active = await restarted.status(f.idea.id, host.id);
+    const active = await restarted.status();
     assert.equal(active.session?.id, first.session?.id);
     assert.equal(active.session?.phase, "active");
     assert.equal(f.provider.created, 1);
@@ -149,62 +151,52 @@ test("one active session survives simultaneous starts, provider create timeout a
   } finally { await f.db.close(); }
 });
 
-test("membership and archiving restrict entry, LiveKit capacity and duplicate identity are respected", async () => {
+test("accounts without block memberships can join up to the shared room capacity", async () => {
   const f = await fixture();
   try {
-    await assert.rejects(f.service.start(f.idea.id, outsider.id, null), { code: "NOT_JOINED" });
-    const active = (await f.service.start(f.idea.id, host.id, null)).session!;
-    const name = `ih-meeting-${active.id}`;
-    await assert.rejects(f.service.join(f.idea.id, outsider, active.id), { code: "NOT_JOINED" });
-    const another = await f.ideas.createIdea(host, { ...input, tags: [] });
-    await assert.rejects(f.service.join(another.id, host, active.id), { code: "MEETING_ENDED" });
     await f.ideas.setIdeaStatus(f.idea.id, host.id, "archived");
-    const people = accounts.filter(account => account !== outsider).slice(0, MEETING_CAPACITY);
+    const active = (await f.service.start(host.id, null)).session!;
+    const name = `ih-meeting-${active.id}`;
+    const people = accounts.slice(0, MEETING_CAPACITY);
     for (const person of people) {
-      if (person !== host && person !== guest) await f.ideas.joinIdea(f.idea.id, person.id);
-      const join = await f.service.join(f.idea.id, person, active.id);
+      const join = await f.service.join(person, active.id);
       assert.equal(JSON.parse(join.token).identity, person.id);
       assert(f.provider.connect(name, person.id));
     }
-    const seventh = accounts.at(-1)!;
-    await f.ideas.joinIdea(f.idea.id, seventh.id);
-    await assert.rejects(f.service.join(f.idea.id, seventh, active.id), { code: "MEETING_FULL" });
-    assert.equal(JSON.parse((await f.service.join(f.idea.id, host, active.id)).token).identity, host.id);
+    const seventh = accounts[MEETING_CAPACITY];
+    await assert.rejects(f.service.join(seventh, active.id), { code: "MEETING_FULL" });
+    assert.equal(JSON.parse((await f.service.join(host, active.id)).token).identity, host.id);
     assert.equal(f.provider.rooms.get(name)?.identities.size, MEETING_CAPACITY);
-    assert.equal((await f.service.status(f.idea.id, host.id)).canStart, false);
-    for (const person of people) f.provider.disconnect(name, person.id);
-    f.advance(MEETING_GRACE_MS);
-    await f.service.workOne();
-    await assert.rejects(f.service.start(f.idea.id, host.id, active.id), { code: "MEETING_ARCHIVED" });
+    assert.equal((await f.service.status()).canStart, false);
   } finally { await f.db.close(); }
 });
 
 test("last-disconnect grace survives reconnect, lost and late events, and a new session needs intent", async () => {
   const f = await fixture();
   try {
-    const active = (await f.service.start(f.idea.id, host.id, null)).session!;
+    const active = (await f.service.start(host.id, null)).session!;
     const name = `ih-meeting-${active.id}`;
     const sid = f.provider.rooms.get(name)!.sid;
-    await f.service.join(f.idea.id, host, active.id);
+    await f.service.join(host, active.id);
     assert(f.provider.connect(name, host.id));
     await f.store.signalRoom(name, sid, "participant_joined", f.clock());
     await f.service.workOne();
-    assert.equal((await f.service.status(f.idea.id, host.id)).session?.participants, 1);
+    assert.equal((await f.service.status()).session?.participants, 1);
     // Abrupt client loss with no webhook delivery.
     f.provider.disconnect(name, host.id);
     f.advance(MEETING_GRACE_MS - 1000);
     await f.service.workOne();
-    assert.equal((await f.service.status(f.idea.id, host.id)).session?.phase, "active");
+    assert.equal((await f.service.status()).session?.phase, "active");
     assert(f.provider.connect(name, host.id));
-    assert.equal((await f.service.join(f.idea.id, host, active.id)).status.session?.expiresAt, active.expiresAt);
+    assert.equal((await f.service.join(host, active.id)).status.session?.expiresAt, active.expiresAt);
     f.provider.disconnect(name, host.id);
     f.advance(MEETING_GRACE_MS);
     await f.service.workOne();
-    assert.equal((await f.service.status(f.idea.id, host.id)).session?.reason, "empty");
+    assert.equal((await f.service.status()).session?.reason, "empty");
     await f.store.signalRoom(name, sid, "participant_joined", f.clock());
-    await assert.rejects(f.service.join(f.idea.id, host, active.id), { code: "MEETING_ENDED" });
-    await assert.rejects(f.service.start(f.idea.id, host.id, null), { code: "MEETING_CHANGED" });
-    const [a, b] = await Promise.all([f.service.start(f.idea.id, host.id, active.id), f.service.start(f.idea.id, guest.id, active.id)]);
+    await assert.rejects(f.service.join(host, active.id), { code: "MEETING_ENDED" });
+    await assert.rejects(f.service.start(host.id, null), { code: "MEETING_CHANGED" });
+    const [a, b] = await Promise.all([f.service.start(host.id, active.id), f.service.start(guest.id, active.id)]);
     assert.equal(a.session?.id, b.session?.id);
     assert.notEqual(a.session?.id, active.id);
     assert.equal(f.provider.created, 2);
@@ -220,48 +212,57 @@ test("last-disconnect grace survives reconnect, lost and late events, and a new 
 test("server cutoff does not require connected clients to cooperate and retries failed teardown", async () => {
   const f = await fixture();
   try {
-    const active = (await f.service.start(f.idea.id, host.id, null)).session!;
+    const active = (await f.service.start(host.id, null)).session!;
     const name = `ih-meeting-${active.id}`;
-    await f.service.join(f.idea.id, host, active.id);
-    await f.service.join(f.idea.id, guest, active.id); // issued but never connected
+    await f.service.join(host, active.id);
+    await f.service.join(guest, active.id); // issued but never connected
     assert(f.provider.connect(name, host.id));
     f.advance(MEETING_WARNING_MS);
     await f.service.workOne();
-    const late = await f.service.join(f.idea.id, guest, active.id);
+    const late = await f.service.join(guest, active.id);
     assert.equal(meetingClock(active.warnAt!, active.expiresAt!, late.status.serverNow).remainingSeconds, 1800);
     f.advance(MEETING_DURATION_MS - MEETING_WARNING_MS - MEETING_CLOSE_LEAD_MS);
     f.provider.failTerminate = true;
     assert(await f.service.workOne());
     assert(f.provider.rooms.has(name));
-    assert.equal((await f.service.status(f.idea.id, host.id)).session?.phase, "closing");
-    await assert.rejects(f.service.join(f.idea.id, host, active.id), { code: "MEETING_ENDED" });
+    assert.equal((await f.service.status()).session?.phase, "closing");
+    await assert.rejects(f.service.join(host, active.id), { code: "MEETING_ENDED" });
     f.advance(1000);
     assert(await f.service.workOne());
     assert(!f.provider.rooms.has(name));
     assert.deepEqual(f.provider.revoked.get(name), new Set([host.id, guest.id]));
-    assert.equal((await f.service.status(f.idea.id, host.id)).session?.reason, "expired");
+    assert.equal((await f.service.status()).session?.reason, "expired");
   } finally { await f.db.close(); }
 });
 
-test("deleting a block denies entry before provider cleanup and preserves issued identities", async () => {
+test("legacy block sessions stay out of the shared room and remain eligible for cleanup", async () => {
   const f = await fixture();
   try {
-    const active = (await f.service.start(f.idea.id, host.id, null)).session!;
-    const name = `ih-meeting-${active.id}`;
-    await f.service.join(f.idea.id, host, active.id);
+    const legacyId = randomUUID();
+    const legacyRoom = `ih-meeting-${legacyId}`;
+    const now = new Date(f.clock());
+    await f.db.pool.query(`INSERT INTO ideahub_private.meeting_sessions
+      (id, idea_id, room_name, opened_by, created_at, next_action_at) VALUES ($1, $2, $3, $4, $5, $5)`,
+    [legacyId, f.idea.id, legacyRoom, host.id, now]);
+    assert(await f.service.workOne(legacyId));
+    await f.db.pool.query("INSERT INTO ideahub_private.meeting_issued_identities VALUES ($1, $2)", [legacyId, host.id]);
+
+    assert.equal((await f.service.status()).session, null);
+    await assert.rejects(f.service.join(host, legacyId), { code: "MEETING_ENDED" });
+    const shared = (await f.service.start(host.id, null)).session!;
     await f.ideas.deleteIdea(f.idea.id, host.id);
-    await assert.rejects(f.service.join(f.idea.id, host, active.id), { status: 404 });
     f.advance(1000);
     assert(await f.service.workOne());
-    assert(!f.provider.rooms.has(name));
-    assert.deepEqual(f.provider.revoked.get(name), new Set([host.id]));
+    assert(!f.provider.rooms.has(legacyRoom));
+    assert.deepEqual(f.provider.revoked.get(legacyRoom), new Set([host.id]));
+    assert.equal((await f.service.join(guest, shared.id)).status.session?.id, shared.id);
   } finally { await f.db.close(); }
 });
 
 test("a worker can recover from a lost lease holder and close a room that nobody joined", async () => {
   const f = await fixture();
   try {
-    const id = await f.store.reserve(f.idea.id, host.id, null, f.clock);
+    const id = await f.store.reserve(host.id, null, f.clock);
     const lease = await f.store.claim(f.clock());
     assert.equal(lease?.id, id);
     await f.provider.create(lease!.room_name); // provider succeeded before the worker died
@@ -269,9 +270,9 @@ test("a worker can recover from a lost lease holder and close a room that nobody
     f.advance(12_000);
     assert(await f.service.workOne());
     assert.equal(f.provider.created, 1);
-    assert.equal((await f.service.status(f.idea.id, host.id)).session?.phase, "active");
+    assert.equal((await f.service.status()).session?.phase, "active");
     f.advance(MEETING_GRACE_MS - 12_000);
     assert(await f.service.workOne());
-    assert.equal((await f.service.status(f.idea.id, host.id)).session?.reason, "empty");
+    assert.equal((await f.service.status()).session?.reason, "empty");
   } finally { await f.db.close(); }
 });

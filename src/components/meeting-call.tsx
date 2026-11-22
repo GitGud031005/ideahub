@@ -1,10 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { Camera, CameraOff, Clock3, Mic, MicOff, MonitorUp, PhoneOff, UsersRound, Volume2, X } from "lucide-react";
 import { ConnectionState, DisconnectReason, Room, RoomEvent, Track, type Participant } from "livekit-client";
-import { ApiError, api } from "@/lib/api-client";
+import { ApiError } from "@/lib/api-client";
 import type { Author } from "@/lib/domain";
 import { MEETING_CAPACITY, meetingClock, type MeetingJoin, type MeetingStatus } from "@/lib/meeting";
 import { MeetingAvatar, MeetingControl } from "./meeting-controls";
@@ -14,7 +13,6 @@ import { mediaMessage } from "./meeting-preview";
 import styles from "./meeting-room.module.css";
 
 type Props = {
-  ideaId: string;
   title: string;
   user: Author;
   credentials: MeetingJoin;
@@ -77,7 +75,7 @@ function countdown(seconds: number) {
   return hours ? `${hours}:${String(minutes % 60).padStart(2, "0")}:${remainder}` : `${minutes}:${remainder}`;
 }
 
-export function MeetingCall({ ideaId, title, user, credentials, mic, camera, received, status, statusReceived, statusError, exit, refresh }: Props) {
+export function MeetingCall({ title, user, credentials, mic, camera, received, status, statusReceived, statusError, exit, refresh }: Props) {
   const row = credentials.status.session!;
   const [room, setRoom] = useState<Room | null>(null);
   const [, redraw] = useState(0);
@@ -88,13 +86,6 @@ export function MeetingCall({ ideaId, title, user, credentials, mic, camera, rec
   const [presenterId, setPresenterId] = useState("");
   const terminated = useRef(false);
   const roster = useRef<HTMLDialogElement>(null);
-  const back = `/ideas/${encodeURIComponent(ideaId)}`;
-  const members = useQuery({
-    queryKey: ["room-members", ideaId, user.id],
-    queryFn: ({ signal }) => api<Author[]>(`${back}/members`, { signal }),
-    staleTime: 30000,
-  });
-  const refreshMembers = members.refetch;
 
   useEffect(() => {
     const call = new Room({ adaptiveStream: true, dynacast: true });
@@ -108,8 +99,7 @@ export function MeetingCall({ ideaId, title, user, credentials, mic, camera, rec
         if (!disposed) redraw(value => value + 1);
       });
     };
-    const memberJoined = () => { sync(); void refreshMembers({ cancelRefetch: false }); };
-    const resync = () => { memberJoined(); refresh(); };
+    const resync = () => { sync(); refresh(); };
     const disconnected = (reason?: DisconnectReason) => {
       if (disposed || terminated.current || reason === DisconnectReason.CLIENT_INITIATED) return;
       if (reason === DisconnectReason.DUPLICATE_IDENTITY) exit("Tài khoản của bạn đã chuyển sang thiết bị khác.");
@@ -121,7 +111,7 @@ export function MeetingCall({ ideaId, title, user, credentials, mic, camera, rec
       if (event.persisted) exit("Bạn đã rời phòng. Bạn có thể vào lại nếu phiên còn mở.");
     };
     for (const event of changes) call.on(event, sync);
-    call.on(RoomEvent.ParticipantConnected, memberJoined);
+    call.on(RoomEvent.ParticipantConnected, sync);
     call.on(RoomEvent.Reconnected, resync).on(RoomEvent.Disconnected, disconnected);
     window.addEventListener("pagehide", pagehide);
     window.addEventListener("pageshow", pageshow);
@@ -151,7 +141,7 @@ export function MeetingCall({ ideaId, title, user, credentials, mic, camera, rec
       call.removeAllListeners();
       stopLocal(call);
     };
-  }, [credentials, mic, camera, exit, refresh, refreshMembers]);
+  }, [credentials, mic, camera, exit, refresh]);
 
   useEffect(() => {
     const tick = () => setClientNow(Date.now());
@@ -188,8 +178,7 @@ export function MeetingCall({ ideaId, title, user, credentials, mic, camera, rec
   const local = room?.localParticipant;
   const remotes = room ? [...room.remoteParticipants.values()] : [];
   const participants = local && opened ? [local, ...remotes] : [];
-  const profiles = new Map(members.data?.map(person => [person.id, person.avatarUrl]));
-  const avatarFor = (participant: Participant) => participant === local ? user.avatarUrl : profiles.get(participant.identity);
+  const avatarFor = (participant: Participant) => participant === local ? user.avatarUrl : participant.metadata;
   const speaking = new Set(room?.activeSpeakers.map(speaker => speaker.identity));
   const screens = participants.flatMap(participant => {
     const publication = participant.getTrackPublication(Track.Source.ScreenShare);
@@ -228,7 +217,7 @@ export function MeetingCall({ ideaId, title, user, credentials, mic, camera, rec
         </> : <span role="status">{label}</span>}</p>
       </div>
       <div className={styles.callActions}>
-        <MeetingLinkShare ideaId={ideaId} title={title} />
+        <MeetingLinkShare title={title} />
         <button type="button" className={styles.rosterButton} aria-label={`Người tham gia (${participants.length})`}
           onClick={() => roster.current?.showModal()} disabled={!participants.length}>
           <UsersRound size={20} aria-hidden="true" /><span>{participants.length}</span>
@@ -291,7 +280,7 @@ export function MeetingCall({ ideaId, title, user, credentials, mic, camera, rec
           disabled={!connected || pending} onClick={() => void toggle("camera")} />
         <MeetingControl icon={MonitorUp} label="Trình chiếu" pressed={!!local?.isScreenShareEnabled}
           disabled={!connected || pending} onClick={() => void toggle("screen")} />
-        <a className={styles.leave} href={back} onClick={() => { terminated.current = true; if (room) stopLocal(room); }}>
+        <a className={styles.leave} href="/" onClick={() => { terminated.current = true; if (room) stopLocal(room); }}>
           <PhoneOff size={20} aria-hidden="true" /> <span>Rời phòng</span>
         </a>
       </div>

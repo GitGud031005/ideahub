@@ -52,8 +52,10 @@ export class LiveKitMeetingProvider implements MeetingProvider {
   }
 
   async issue(name: string, account: Account, ttl: number) {
-    const access = new AccessToken(this.key, this.secret, { identity: account.id, name: account.name, ttl });
-    access.addGrant({ roomJoin: true, room: name, canSubscribe: true, canPublish: true, canPublishData: false });
+    const access = new AccessToken(this.key, this.secret, {
+      identity: account.id, name: account.name, metadata: account.avatarUrl ?? undefined, ttl,
+    });
+    access.addGrant({ roomJoin: true, room: name, canSubscribe: true, canPublish: true, canPublishData: false, canUpdateOwnMetadata: false });
     return { url: this.url, token: await access.toJwt() };
   }
 

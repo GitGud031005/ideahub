@@ -1,2 +1,3 @@
 import { Dashboard } from "@/components/dashboard";
-export default function Home() { return <Dashboard/>; }
+import { meetingsEnabled } from "@/server/meetings/config";
+export default function Home() { return <Dashboard meetingEnabled={meetingsEnabled()}/>; }

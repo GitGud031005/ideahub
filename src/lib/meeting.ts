@@ -19,7 +19,8 @@ export type MeetingSummary = {
 };
 export type MeetingStatus = { serverNow: number; canStart: boolean; session: MeetingSummary | null };
 export type MeetingJoin = { url: string; token: string; status: MeetingStatus };
-export const meetingApi = (id: string) => `/ideas/${encodeURIComponent(id)}/meeting`;
+export const MEETING_PATH = "/meeting";
+export const MEETING_API_PATH = "/meetings";
 
 export function meetingClock(warnAt: number, expiresAt: number, now: number) {
   return { warning: now >= warnAt && now < expiresAt, expired: now >= expiresAt,

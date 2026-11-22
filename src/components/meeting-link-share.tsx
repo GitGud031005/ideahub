@@ -2,10 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Link2, X } from "lucide-react";
-import { meetingApi } from "@/lib/meeting";
+import { MEETING_PATH } from "@/lib/meeting";
 import styles from "./meeting-room.module.css";
 
-export function MeetingLinkShare({ ideaId, title }: { ideaId: string; title: string }) {
+export function MeetingLinkShare({ title }: { title: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [link, setLink] = useState("");
   const [message, setMessage] = useState("");
@@ -16,7 +16,7 @@ export function MeetingLinkShare({ ideaId, title }: { ideaId: string; title: str
   }, [message]);
 
   async function share() {
-    const url = new URL(meetingApi(ideaId), window.location.origin).href;
+    const url = new URL(MEETING_PATH, window.location.origin).href;
     setMessage("");
     if (typeof navigator.share === "function") {
       try {

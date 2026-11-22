@@ -1,8 +1,8 @@
 import { MEETING_CLOSE_LEAD_MS, MEETING_DURATION_MS, MEETING_WARNING_MS } from "@/lib/meeting";
 import { AppError } from "../errors";
 
-export function meetingPilot(ideaId: string) {
-  return process.env.IDEAHUB_MEETINGS_ENABLED === "1" && process.env.IDEAHUB_MEETINGS_PILOT_ID === ideaId;
+export function meetingsEnabled() {
+  return process.env.IDEAHUB_MEETINGS_ENABLED === "1";
 }
 
 type MeetingTimingEnv = Partial<Pick<NodeJS.ProcessEnv,

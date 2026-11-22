@@ -56,6 +56,14 @@ textarea.ih-field{min-height:116px;resize:none;overflow-y:auto;scrollbar-width:t
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 /* Account controls and authentication use the same field system as idea creation. */
 .ih-header-actions{gap:16px}
+.ih-header-tools{display:flex;align-items:center;gap:12px;flex:1;min-width:0}
+.ih-dashboard-meeting{flex-shrink:0;color:#335442;background:#f1f5ef;border-color:#dce4d8}
+.ih-dashboard-meeting:hover{color:#233e2e;background:#e5eee3}
+@media(max-width:560px){
+  .ih-header-tools{grid-column:1 / -1;grid-row:2;gap:8px}
+  .ih-dashboard-meeting{min-height:44px;padding:8px 12px}
+}
+@media(max-width:360px){.ih-dashboard-meeting{width:44px;padding:0}.ih-dashboard-meeting>span{display:none}}
 .ih-account{position:relative;min-width:0}
 .ih-account-trigger{display:flex;align-items:center;gap:9px;max-width:190px;padding:5px;border:0;border-radius:7px;background:transparent}
 .ih-account-trigger:hover,.ih-account-trigger[aria-expanded=true]{background:#efefea}

@@ -22,11 +22,11 @@ export class MeetingService {
     private timing: MeetingTiming = { duration: MEETING_DURATION_MS, warning: MEETING_WARNING_MS },
   ) {}
 
-  private describe(archived: boolean, row: MeetingRow | null): MeetingStatus {
+  private describe(row: MeetingRow | null): MeetingStatus {
     const now = this.now();
     const due = row?.phase === "active" && row.expires_at && now >= closingAt(row.expires_at);
     const phase = due ? "closing" : row?.phase;
-    return { serverNow: now, canStart: !archived && (!row || phase === "closed"),
+    return { serverNow: now, canStart: !row || phase === "closed",
       session: row && phase ? {
         id: row.id, phase, participants: row.participants, startedAt: row.started_at?.getTime() ?? null,
         warnAt: row.warn_at?.getTime() ?? null, expiresAt: row.expires_at?.getTime() ?? null,
@@ -34,31 +34,30 @@ export class MeetingService {
       } : null };
   }
 
-  async status(ideaId: string, userId: string) {
-    const { archived, session } = await this.store.status(ideaId, userId);
-    return this.describe(archived, session);
+  async status() {
+    return this.describe(await this.store.status());
   }
 
-  async start(ideaId: string, userId: string, afterId: string | null) {
-    const id = await this.store.reserve(ideaId, userId, afterId, this.now);
+  async start(userId: string, afterId: string | null) {
+    const id = await this.store.reserve(userId, afterId, this.now);
     await this.workOne(id);
-    return this.status(ideaId, userId);
+    return this.status();
   }
 
-  async join(ideaId: string, user: Account, id: string) {
-    const { session: candidate } = await this.store.authorizeJoin(ideaId, user.id, id, this.now, false);
+  async join(user: Account, id: string) {
+    const candidate = await this.store.authorizeJoin(user.id, id, this.now, false);
     const admission = await this.provider.admission(candidate.room_name, candidate.room_sid!, user.id).catch(() => {
       throw new AppError(503, "MEETING_UNAVAILABLE", "Chưa thể kết nối với phòng. Vui lòng thử lại");
     });
     if (admission === "full") throw new AppError(409, "MEETING_FULL", "Phòng đã đầy. Chờ có chỗ rồi thử lại");
     if (admission === "missing") throw new AppError(409, "MEETING_ENDED", "Phiên này đã đóng hoặc đang đóng");
-    const { archived, session } = await this.store.authorizeJoin(ideaId, user.id, id, this.now, true);
+    const session = await this.store.authorizeJoin(user.id, id, this.now, true);
     const cutoff = closingAt(session.expires_at!);
     const ttl = Math.min(TOKEN_SECONDS, Math.floor((cutoff - this.now()) / 1000));
     if (ttl < 1) throw new AppError(409, "MEETING_ENDED", "Phiên này đang đóng");
     const access = await this.provider.issue(session.room_name, user, ttl);
     if (this.now() >= cutoff) throw new AppError(409, "MEETING_ENDED", "Phiên này đang đóng");
-    return { ...access, status: this.describe(archived, session) };
+    return { ...access, status: this.describe(session) };
   }
 
   async workOne(id?: string) {
