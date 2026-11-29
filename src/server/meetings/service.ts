@@ -60,6 +60,15 @@ export class MeetingService {
     return { ...access, status: this.describe(session) };
   }
 
+  async setHand(userId: string, id: string, raised: boolean) {
+    const session = await this.store.authorizeJoin(userId, id, this.now, false);
+    const updated = await this.provider.setHand(session.room_name, userId, raised).catch(() => {
+      throw new AppError(503, "MEETING_UNAVAILABLE", "Chưa thể cập nhật trạng thái giơ tay. Vui lòng thử lại");
+    });
+    if (!updated) throw new AppError(409, "MEETING_NOT_CONNECTED", "Bạn cần kết nối với phòng để giơ tay");
+    return { raised };
+  }
+
   async workOne(id?: string) {
     const row = await this.store.claim(this.now(), id);
     if (!row) return false;

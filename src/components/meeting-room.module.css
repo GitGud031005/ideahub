@@ -153,7 +153,8 @@
 .warning svg { flex: 0 0 auto }
 .warning span { margin-left: auto; flex-shrink: 0; font-variant-numeric: tabular-nums; font-weight: 700 }
 
-.stageViewport { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain }
+.callStage { position: relative; display: flex; flex: 1 1 0; min-height: 0 }
+.stageViewport { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain }
 .stageViewport[data-presenting=true] { overflow: hidden }
 .stageViewport, .presentationPeople, .presentationViewport { scrollbar-width: none }
 .stageViewport::-webkit-scrollbar, .presentationPeople::-webkit-scrollbar, .presentationViewport::-webkit-scrollbar { display: none }
@@ -196,6 +197,11 @@
 }
 .tile figcaption > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .mutedMic { display: inline-flex; flex-shrink: 0; color: #e8beb9 }
+.raisedHand {
+  display: inline-grid; place-items: center; flex-shrink: 0; width: 26px; height: 26px;
+  border-radius: 7px; background: #f6e6bb; color: #543b17;
+}
+.tile > .raisedHand { position: absolute; top: 6px; right: 6px }
 .presentationLayout {
   width: min(100%, 1800px); height: 100%; margin: 0 auto; min-width: 0;
   display: grid;
@@ -256,14 +262,14 @@
 }
 .callToolbar {
   display: grid; align-items: center; gap: 8px; width: 100%;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 375px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 440px) minmax(0, 1fr);
   grid-template-areas: "heading controls actions";
 }
 .callHeading { grid-area: heading; min-width: 0 }
 .callActions { grid-area: actions; justify-self: end; display: flex; align-items: center; gap: 7px }
 .controls {
   grid-area: controls;
-  width: min(100%, 375px); display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+  width: min(100%, 440px); display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
   gap: 7px;
 }
 .controls .control, .leave {
@@ -272,8 +278,14 @@
 }
 .controls .control { flex-direction: column; gap: 4px; font-size: 11px }
 .controls .control span { white-space: nowrap }
-.controls .control:not([aria-pressed=true]):hover:enabled { background: #415348 }
-.controls .control[aria-pressed=true] { background: #d2e9d7; border-color: #d2e9d7; color: #1d3826 }
+.controls .control:not([aria-pressed=true], [aria-expanded=true]):hover:enabled { background: #415348 }
+.controls .control:is([aria-pressed=true], [aria-expanded=true]) { background: #d2e9d7; border-color: #d2e9d7; color: #1d3826 }
+.controls .chatToggle { position: relative }
+.chatUnread {
+  position: absolute; inset: 3px 3px auto auto; display: grid; place-items: center;
+  min-width: 17px; height: 17px; padding-inline: 3px; border-radius: 9px;
+  background: #d4ebd8; color: #193b26; font-size: 9px; font-weight: 700;
+}
 .leave {
   display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
   background: #aa3439; border-color: #aa3439; color: #fff;
@@ -311,6 +323,39 @@
   padding: 5px 2px; overflow-wrap: anywhere; font-size: 13px;
   --avatar-size: 34px; --avatar-text: 13px;
 }
+.rosterSignals { display: flex; align-items: center; gap: 8px }
+
+.chatPanel {
+  position: absolute; z-index: 3; inset: 8px 8px 8px auto;
+  width: min(350px, calc(100% - 16px)); min-height: 0;
+  display: flex; flex-direction: column;
+  border: 1px solid #53695b; border-radius: 12px; background: #24332b; color: #f0f4ed;
+  box-shadow: 0 8px 28px #050b08a3;
+}
+.chatHeading, .chatForm { display: flex; align-items: center; gap: 8px; padding: 8px 10px }
+.chatHeading { justify-content: space-between; border-bottom: 1px solid #44574b }
+.chatHeading h2 { font-size: 15px; font-weight: 650 }
+.chatLog {
+  flex: 1 1 0; min-height: 0; overflow: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 12px;
+}
+.chatEmpty, .chatStatus { color: #cddbd0; font-size: 12px }
+.chatStatus { padding: 4px 10px }
+.chatMessage {
+  flex: none; max-width: 100%; padding: 6px 9px; border-radius: 8px; background: #18261e;
+  font-size: 13px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.chatMessage[data-own=true] { align-self: flex-end; background: #3b5945 }
+.chatMessage strong { display: block; margin-bottom: 2px; color: #d4ebd8; font-size: 11px }
+.chatMessage p { white-space: pre-wrap }
+.chatForm { border-top: 1px solid #44574b }
+.chatForm textarea {
+  flex: 1 1 auto; min-width: 0; min-height: 44px; resize: none;
+  padding: 6px 8px; border: 1px solid #53695b; border-radius: 8px;
+  background: #15221a; color: #f0f4ed; caret-color: currentColor; font-size: 16px;
+}
+.chatForm textarea::placeholder { color: #b9c8bd }
+.chatForm textarea:focus-visible, .chatLog:focus-visible { outline: 2px solid #b0e9c0; outline-offset: -2px }
 
 @media (max-width: 680px) {
   .lobbyLayout {
@@ -351,7 +396,7 @@
   .presentationLayout { gap: 5px; padding-block: 5px }
   .presentationPeople .tile { height: 62px; --avatar-size: 27px }
 }
-@media (max-width: 760px) {
+@media (max-width: 820px) {
   .callToolbar {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: "controls controls" "heading actions";
@@ -359,10 +404,13 @@
   }
   .controls { justify-self: center }
 }
+@media (max-width: 480px) {
+  .controls .control, .controls .leave { min-height: 44px }
+  .controls .control > span:not(.chatUnread), .controls .leave > span { display: none }
+}
 @media (max-width: 360px) {
   .callMeta { gap: 4px }
   .elapsed { margin-left: 3px; padding-left: 6px }
-  .controls .control, .leave { padding-inline: 3px; font-size: 10px }
 }
 @media (prefers-reduced-motion: reduce) {
   .spinner { animation: none }

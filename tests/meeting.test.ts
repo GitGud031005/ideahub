@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { decodeJwt, SignJWT } from "jose";
 import type { Account } from "../src/lib/domain";
 import { MEETING_CAPACITY, MEETING_CLOSE_LEAD_MS, MEETING_DURATION_MS, MEETING_GRACE_MS, MEETING_WARNING_MS, meetingClock } from "../src/lib/meeting";
+import { decodeMeetingChat, encodeMeetingChat, MEETING_CHAT_MAX_LENGTH } from "../src/lib/meeting-chat";
 import { LiveKitMeetingProvider, type MeetingProvider } from "../src/server/meetings/provider";
 import { MeetingService } from "../src/server/meetings/service";
 import { MeetingStore } from "../src/server/meetings/store";
@@ -23,6 +24,7 @@ class FakeProvider implements MeetingProvider {
   failCreateAfterWrite = false;
   failTerminate = false;
   revoked = new Map<string, Set<string>>();
+  hands = new Map<string, Set<string>>();
 
   constructor(private now: () => number) {}
 
@@ -56,6 +58,15 @@ class FakeProvider implements MeetingProvider {
 
   async issue(name: string, account: Account, ttl: number) {
     return { url: "wss://example.test", token: JSON.stringify({ name, identity: account.id, ttl }) };
+  }
+
+  async setHand(name: string, identity: string, raised: boolean) {
+    if (!this.lookup(name)?.identities.has(identity)) return false;
+    const hands = this.hands.get(name) ?? new Set<string>();
+    this.hands.set(name, hands);
+    if (raised) hands.add(identity);
+    else hands.delete(identity);
+    return true;
   }
 
   connect(name: string, identity: string) {
@@ -114,7 +125,36 @@ test("LiveKit grant only joins the named room under the account identity", async
   assert.equal(claims.sub, host.id);
   assert.equal(claims.metadata, avatarUrl);
   assert(claims.exp! - claims.nbf! <= 45);
-  assert.deepEqual(claims.video, { roomJoin: true, room: "ih-meeting-a", canSubscribe: true, canPublish: true, canPublishData: false, canUpdateOwnMetadata: false });
+  assert.deepEqual(claims.video, { roomJoin: true, room: "ih-meeting-a", canSubscribe: true, canPublish: true, canPublishData: true, canUpdateOwnMetadata: false });
+});
+
+test("meeting chat accepts bounded Unicode text and rejects malformed packets", () => {
+  const id = randomUUID();
+  const text = "Chào mọi người! 👋\n<Tin nhắn>";
+  assert.deepEqual(decodeMeetingChat(encodeMeetingChat({ id, text })), { id, text });
+  assert.equal(decodeMeetingChat(encodeMeetingChat({ id, text: " " })), null);
+  assert.equal(decodeMeetingChat(encodeMeetingChat({ id: "bad", text })), null);
+  assert.equal(decodeMeetingChat(encodeMeetingChat({ id, text: "a".repeat(MEETING_CHAT_MAX_LENGTH + 1) })), null);
+  assert.equal(decodeMeetingChat(new Uint8Array([0xff, 0xff])), null);
+  assert.equal(decodeMeetingChat(new Uint8Array(6500)), null);
+});
+
+test("only connected participants can raise and lower their own hand in the active session", async () => {
+  const f = await fixture();
+  try {
+    const session = (await f.service.start(host.id, null)).session!;
+    const name = `ih-meeting-${session.id}`;
+    await assert.rejects(f.service.setHand(host.id, session.id, true), { code: "MEETING_NOT_CONNECTED" });
+    assert(f.provider.connect(name, host.id));
+    assert(f.provider.connect(name, guest.id));
+    await assert.rejects(f.service.setHand(host.id, randomUUID(), true), { code: "MEETING_ENDED" });
+    await f.service.setHand(host.id, session.id, true);
+    await f.service.setHand(guest.id, session.id, true);
+    await f.service.setHand(host.id, session.id, false);
+    assert.deepEqual(f.provider.hands.get(name), new Set([guest.id]));
+    f.advance(MEETING_DURATION_MS - MEETING_CLOSE_LEAD_MS);
+    await assert.rejects(f.service.setHand(guest.id, session.id, false), { code: "MEETING_ENDED" });
+  } finally { await f.db.close(); }
 });
 
 test("webhook signatures bind the issuer and the original request body", async () => {

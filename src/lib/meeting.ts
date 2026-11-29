@@ -21,6 +21,7 @@ export type MeetingStatus = { serverNow: number; canStart: boolean; session: Mee
 export type MeetingJoin = { url: string; token: string; status: MeetingStatus };
 export const MEETING_PATH = "/meeting";
 export const MEETING_API_PATH = "/meetings";
+export const MEETING_HAND_ATTRIBUTE = "ideahub.handRaised";
 
 export function meetingClock(warnAt: number, expiresAt: number, now: number) {
   return { warning: now >= warnAt && now < expiresAt, expired: now >= expiresAt,

@@ -10,6 +10,7 @@ export const runtime = "nodejs";
 const action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("start"), afterId: z.uuid().nullable() }).strict(),
   z.object({ action: z.literal("join"), sessionId: z.uuid() }).strict(),
+  z.object({ action: z.literal("hand"), sessionId: z.uuid(), raised: z.boolean() }).strict(),
 ]);
 
 async function authorize(request: Request) {
@@ -34,8 +35,10 @@ export async function POST(request: Request) {
     const input = await readJson(request, action);
     await auth.limit(`meeting:${input.action}:${user.id}`, input.action === "start" ? 10 : 20, 60);
     const { service } = meetings();
-    return input.action === "start"
-      ? json(await service.start(user.id, input.afterId))
-      : json(await service.join(user, input.sessionId));
+    switch (input.action) {
+      case "start": return json(await service.start(user.id, input.afterId));
+      case "join": return json(await service.join(user, input.sessionId));
+      case "hand": return json(await service.setHand(user.id, input.sessionId, input.raised));
+    }
   } catch (error) { return errorResponse(error); }
 }

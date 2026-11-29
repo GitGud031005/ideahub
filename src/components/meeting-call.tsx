@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Camera, CameraOff, Clock3, Mic, MicOff, MonitorUp, PhoneOff, UsersRound, Volume2, X } from "lucide-react";
+import { Camera, CameraOff, Clock3, Hand, MessageSquare, Mic, MicOff, MonitorUp, PhoneOff, UsersRound, Volume2, X } from "lucide-react";
 import { ConnectionState, DisconnectReason, Room, RoomEvent, Track, type Participant } from "livekit-client";
-import { ApiError } from "@/lib/api-client";
+import { ApiError, api } from "@/lib/api-client";
 import type { Author } from "@/lib/domain";
-import { MEETING_CAPACITY, meetingClock, type MeetingJoin, type MeetingStatus } from "@/lib/meeting";
+import { MEETING_API_PATH, MEETING_CAPACITY, MEETING_HAND_ATTRIBUTE, meetingClock, type MeetingJoin, type MeetingStatus } from "@/lib/meeting";
+import { decodeMeetingChat, encodeMeetingChat, MEETING_CHAT_MAX_MESSAGES, MEETING_CHAT_TOPIC, type MeetingChatMessage } from "@/lib/meeting-chat";
+import { MeetingChat } from "./meeting-chat";
 import { MeetingAvatar, MeetingControl } from "./meeting-controls";
 import { MeetingLinkShare } from "./meeting-link-share";
 import { MeetingPresentation } from "./meeting-presentation";
@@ -28,11 +30,29 @@ type Props = {
 
 const changes = [
   RoomEvent.ParticipantDisconnected, RoomEvent.ParticipantNameChanged,
+  RoomEvent.ParticipantAttributesChanged,
   RoomEvent.TrackPublished, RoomEvent.TrackUnpublished,
   RoomEvent.TrackSubscribed, RoomEvent.TrackUnsubscribed, RoomEvent.TrackMuted, RoomEvent.TrackUnmuted,
   RoomEvent.LocalTrackPublished, RoomEvent.LocalTrackUnpublished, RoomEvent.ActiveSpeakersChanged,
   RoomEvent.ConnectionStateChanged, RoomEvent.AudioPlaybackStatusChanged,
 ] as const;
+
+type ChatState = { open: boolean; unread: number; messages: MeetingChatMessage[] };
+
+function addChatMessage(chat: ChatState, message: MeetingChatMessage, incoming: boolean): ChatState {
+  if (chat.messages.some(item => item.id === message.id && item.authorId === message.authorId)) return chat;
+  return {
+    ...chat,
+    unread: incoming && !chat.open ? Math.min(100, chat.unread + 1) : chat.unread,
+    messages: [...chat.messages.slice(1 - MEETING_CHAT_MAX_MESSAGES), message],
+  };
+}
+
+function RaisedHand() {
+  return <span className={styles.raisedHand} role="img" aria-label="Đang giơ tay" title="Đang giơ tay">
+    <Hand size={15} aria-hidden="true" />
+  </span>;
+}
 
 function stopLocal(room: Room) {
   for (const publication of room.localParticipant.trackPublications.values()) publication.track?.stop();
@@ -60,6 +80,7 @@ function Tile({ participant, speaking, local, avatarUrl }: {
   return <figure className={`${styles.tile} ${speaking ? styles.speaking : ""}`}>
     {item?.track && !item.isMuted ? <TrackElement track={item.track} mirror={local} /> :
       <div className={styles.tileAvatar}><MeetingAvatar name={name} avatarUrl={avatarUrl} /></div>}
+    {participant.attributes[MEETING_HAND_ATTRIBUTE] === "1" && <RaisedHand />}
     <figcaption>
       <span title={name}>{local ? "Bạn" : name}</span>
       {!participant.isMicrophoneEnabled && <span className={styles.mutedMic} role="img" aria-label="Mic tắt"><MicOff size={14} aria-hidden="true" /></span>}
@@ -84,8 +105,11 @@ export function MeetingCall({ title, user, credentials, mic, camera, received, s
   const [clientNow, setClientNow] = useState(received);
   const [opened, setOpened] = useState(false);
   const [presenterId, setPresenterId] = useState("");
+  const [handPending, setHandPending] = useState(false);
+  const [chat, setChat] = useState<ChatState>({ open: false, unread: 0, messages: [] });
   const terminated = useRef(false);
   const roster = useRef<HTMLDialogElement>(null);
+  const chatButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const call = new Room({ adaptiveStream: true, dynacast: true });
@@ -112,6 +136,13 @@ export function MeetingCall({ title, user, credentials, mic, camera, received, s
     };
     for (const event of changes) call.on(event, sync);
     call.on(RoomEvent.ParticipantConnected, sync);
+    call.on(RoomEvent.DataReceived, (bytes, sender, _kind, topic) => {
+      if (disposed || terminated.current || !sender || topic !== MEETING_CHAT_TOPIC) return;
+      const packet = decodeMeetingChat(bytes);
+      if (!packet) return;
+      const message = { ...packet, authorId: sender.identity, author: sender.name || "Thành viên" };
+      setChat(current => addChatMessage(current, message, true));
+    });
     call.on(RoomEvent.Reconnected, resync).on(RoomEvent.Disconnected, disconnected);
     window.addEventListener("pagehide", pagehide);
     window.addEventListener("pageshow", pageshow);
@@ -188,6 +219,7 @@ export function MeetingCall({ title, user, credentials, mic, camera, received, s
   });
   const screen = screens.find(presentation => presentation.id === presenterId) ?? screens[0];
   const connected = room?.state === ConnectionState.Connected;
+  const handRaised = local?.attributes[MEETING_HAND_ATTRIBUTE] === "1";
   const label = opened ? "Đang kết nối lại…" : "Đang kết nối…";
 
   async function toggle(device: "microphone" | "camera" | "screen") {
@@ -207,23 +239,53 @@ export function MeetingCall({ title, user, credentials, mic, camera, received, s
     finally { setPending(false); }
   }
 
+  async function toggleHand() {
+    if (!connected || handPending || terminated.current) return;
+    setHandPending(true);
+    setError("");
+    try {
+      await api(MEETING_API_PATH, { method: "POST", body: JSON.stringify({ action: "hand", sessionId: row.id, raised: !handRaised }) });
+    } catch (failure) {
+      setError(failure instanceof ApiError ? failure.message : "Chưa thể cập nhật trạng thái giơ tay. Vui lòng thử lại.");
+    } finally {
+      setHandPending(false);
+    }
+  }
+
+  async function sendChat(text: string) {
+    if (!room || room.state !== ConnectionState.Connected || terminated.current) throw new Error("Meeting disconnected");
+    const packet = { id: crypto.randomUUID(), text };
+    await room.localParticipant.publishData(encodeMeetingChat(packet), { reliable: true, topic: MEETING_CHAT_TOPIC });
+    const message = { ...packet, authorId: user.id, author: user.name };
+    setChat(current => addChatMessage(current, message, false));
+  }
+
+  function closeChat() {
+    setChat(current => ({ ...current, open: false }));
+    chatButton.current?.focus({ preventScroll: true });
+  }
+
   return <section className={styles.call}>
-    <div className={styles.stageViewport} data-presenting={!!screen} tabIndex={screen ? undefined : 0}>
-      <div className={screen ? styles.presentationLayout : styles.stage} role="region" aria-label="Video và màn hình chia sẻ">
-        {screen && <MeetingPresentation key={screen.id} presenters={screens} presenterId={screen.id} selectPresenter={setPresenterId}>
-          <TrackElement track={screen.track} />
-        </MeetingPresentation>}
-        {participants.length ? <div className={screen ? styles.presentationPeople : styles.grid}
-          data-count={screen ? undefined : participants.length}
-          tabIndex={screen ? 0 : undefined} aria-label={screen ? "Video người tham gia" : undefined}>
-          {participants.map(participant => <Tile key={participant.identity}
-            participant={participant} local={participant === local} speaking={speaking.has(participant.identity)} avatarUrl={avatarFor(participant)} />)}
-        </div> : <div className={styles.connecting}>
-          <span className={styles.spinner} aria-hidden="true" />
-          <p>{label}</p>
-        </div>}
-        {opened && !connected && !screen && <p className={styles.reconnecting}>Video và âm thanh sẽ tiếp tục khi có kết nối.</p>}
+    <div className={styles.callStage}>
+      <div className={styles.stageViewport} data-presenting={!!screen} tabIndex={screen ? undefined : 0}>
+        <div className={screen ? styles.presentationLayout : styles.stage} role="region" aria-label="Video và màn hình chia sẻ">
+          {screen && <MeetingPresentation key={screen.id} presenters={screens} presenterId={screen.id} selectPresenter={setPresenterId}>
+            <TrackElement track={screen.track} />
+          </MeetingPresentation>}
+          {participants.length ? <div className={screen ? styles.presentationPeople : styles.grid}
+            data-count={screen ? undefined : participants.length}
+            tabIndex={screen ? 0 : undefined} aria-label={screen ? "Video người tham gia" : undefined}>
+            {participants.map(participant => <Tile key={participant.identity}
+              participant={participant} local={participant === local} speaking={speaking.has(participant.identity)} avatarUrl={avatarFor(participant)} />)}
+          </div> : <div className={styles.connecting}>
+            <span className={styles.spinner} aria-hidden="true" />
+            <p>{label}</p>
+          </div>}
+          {opened && !connected && !screen && <p className={styles.reconnecting}>Video và âm thanh sẽ tiếp tục khi có kết nối.</p>}
+        </div>
       </div>
+      <MeetingChat open={chat.open} connected={connected} messages={chat.messages} userId={user.id}
+        onClose={closeChat} onSend={sendChat} />
     </div>
     {remotes.flatMap(participant => [...participant.audioTrackPublications.values()].map(publication =>
       publication.track ? <TrackElement key={publication.trackSid} track={publication.track} audio /> : null))}
@@ -239,7 +301,10 @@ export function MeetingCall({ title, user, credentials, mic, camera, received, s
         <ul>{participants.map(participant => <li key={participant.identity}>
           <MeetingAvatar name={participant.name || "Thành viên"} avatarUrl={avatarFor(participant)} />
           <span>{participant.name || "Thành viên"} {participant === local && "(bạn)"}</span>
-          {participant.isMicrophoneEnabled ? <Mic size={17} role="img" aria-label="Mic bật" /> : <MicOff size={17} role="img" aria-label="Mic tắt" />}
+          <div className={styles.rosterSignals}>
+            {participant.attributes[MEETING_HAND_ATTRIBUTE] === "1" && <RaisedHand />}
+            {participant.isMicrophoneEnabled ? <Mic size={17} role="img" aria-label="Mic bật" /> : <MicOff size={17} role="img" aria-label="Mic tắt" />}
+          </div>
         </li>)}</ul>
       </div>
     </dialog>
@@ -272,7 +337,16 @@ export function MeetingCall({ title, user, credentials, mic, camera, received, s
             disabled={!connected || pending} onClick={() => void toggle("camera")} />
           <MeetingControl icon={MonitorUp} label="Trình chiếu" pressed={!!local?.isScreenShareEnabled}
             disabled={!connected || pending} onClick={() => void toggle("screen")} />
-          <a className={styles.leave} href="/" onClick={() => { terminated.current = true; if (room) stopLocal(room); }}>
+          <MeetingControl icon={Hand} label="Giơ tay" pressed={handRaised} disabled={!connected || handPending} onClick={() => void toggleHand()} />
+          <button type="button" className={`${styles.control} ${styles.chatToggle}`} ref={chatButton}
+            aria-label={chat.unread ? `Chat, ${chat.unread > 99 ? "hơn 99" : chat.unread} tin mới` : "Chat"}
+            aria-controls="meeting-chat" aria-expanded={chat.open} title="Chat"
+            onClick={() => setChat(current => ({ ...current, open: !current.open, unread: 0 }))}>
+            <MessageSquare size={21} aria-hidden="true" /><span>Chat</span>
+            {chat.unread > 0 && <span className={styles.chatUnread} aria-hidden="true">{chat.unread > 99 ? "99+" : chat.unread}</span>}
+          </button>
+          <a className={styles.leave} href="/" aria-label="Rời phòng" title="Rời phòng"
+            onClick={() => { terminated.current = true; if (room) stopLocal(room); }}>
             <PhoneOff size={20} aria-hidden="true" /> <span>Rời phòng</span>
           </a>
         </div>

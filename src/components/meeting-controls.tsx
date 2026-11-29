@@ -14,7 +14,7 @@ export function MeetingControl({ icon: Icon, label, pressed, disabled, onClick }
   disabled: boolean;
   onClick: () => void;
 }) {
-  return <button type="button" className={styles.control} aria-pressed={pressed} disabled={disabled} onClick={onClick}>
+  return <button type="button" className={styles.control} aria-label={label} title={label} aria-pressed={pressed} disabled={disabled} onClick={onClick}>
     <Icon size={21} aria-hidden="true" />
     <span>{label}</span>
   </button>;

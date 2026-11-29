@@ -1,5 +1,5 @@
 import { AccessToken, RoomServiceClient, TwirpError, WebhookReceiver } from "livekit-server-sdk";
-import { MEETING_CAPACITY, MEETING_GRACE_MS } from "@/lib/meeting";
+import { MEETING_CAPACITY, MEETING_GRACE_MS, MEETING_HAND_ATTRIBUTE } from "@/lib/meeting";
 import type { Account } from "@/lib/domain";
 
 export type RoomSnapshot = { sid: string; count: number };
@@ -8,6 +8,7 @@ export interface MeetingProvider {
   create(name: string): Promise<RoomSnapshot>;
   admission(name: string, sid: string, identity: string): Promise<"ok" | "full" | "missing">;
   issue(name: string, account: Account, ttlSeconds: number): Promise<{ url: string; token: string }>;
+  setHand(name: string, identity: string, raised: boolean): Promise<boolean>;
   terminate(name: string, identities: string[]): Promise<void>;
 }
 
@@ -55,8 +56,18 @@ export class LiveKitMeetingProvider implements MeetingProvider {
     const access = new AccessToken(this.key, this.secret, {
       identity: account.id, name: account.name, metadata: account.avatarUrl ?? undefined, ttl,
     });
-    access.addGrant({ roomJoin: true, room: name, canSubscribe: true, canPublish: true, canPublishData: false, canUpdateOwnMetadata: false });
+    access.addGrant({ roomJoin: true, room: name, canSubscribe: true, canPublish: true, canPublishData: true, canUpdateOwnMetadata: false });
     return { url: this.url, token: await access.toJwt() };
+  }
+
+  async setHand(name: string, identity: string, raised: boolean) {
+    try {
+      await this.rooms.updateParticipant(name, identity, { attributes: { [MEETING_HAND_ATTRIBUTE]: raised ? "1" : "" } });
+      return true;
+    } catch (error) {
+      if (missing(error)) return false;
+      throw error;
+    }
   }
 
   async terminate(name: string, identities: string[]) {
