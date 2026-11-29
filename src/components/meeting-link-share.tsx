@@ -5,7 +5,7 @@ import { Link2, X } from "lucide-react";
 import { MEETING_PATH } from "@/lib/meeting";
 import styles from "./meeting-room.module.css";
 
-export function MeetingLinkShare({ title }: { title: string }) {
+export function MeetingLinkShare({ title, compact = false }: { title: string; compact?: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [link, setLink] = useState("");
   const [message, setMessage] = useState("");
@@ -36,8 +36,9 @@ export function MeetingLinkShare({ title }: { title: string }) {
   }
 
   return <div className={styles.linkShare}>
-    <button type="button" className={styles.rosterButton} onClick={() => void share()}>
-      <Link2 size={18} aria-hidden="true" /><span>Gửi link</span>
+    <button type="button" className={compact ? styles.utilityButton : styles.rosterButton}
+      aria-label="Gửi link" title="Gửi link" onClick={() => void share()}>
+      <Link2 size={18} aria-hidden="true" />{!compact && <span>Gửi link</span>}
     </button>
     <div role="status" className={styles.linkStatus} hidden={!message}>{message}</div>
     <dialog className={styles.roster} ref={dialog} aria-labelledby="meeting-link-title">

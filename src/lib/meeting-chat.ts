@@ -7,7 +7,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const messageId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 export type MeetingChatPacket = { id: string; text: string };
-export type MeetingChatMessage = MeetingChatPacket & { authorId: string; author: string };
+export type MeetingChatMessage = MeetingChatPacket & { authorId: string; author: string; receivedAt: number };
 
 export function encodeMeetingChat(packet: MeetingChatPacket) {
   return encoder.encode(JSON.stringify(packet));
