@@ -30,7 +30,7 @@ export class RecapStore {
   }
   async source(ideaId: string, kind: RecapKind, start: string, end: string, title: string, description: string): Promise<RecapSource> {
     const result = await this.pool.query<{ id: string; parent_id: string | null; display_name: string; body: string; created_at: Date; context_only: boolean }>(`WITH RECURSIVE selected AS (
-      SELECT id, parent_id FROM public.comments WHERE idea_id=$1 AND created_at >= $2::timestamptz AND created_at < $3::timestamptz
+      SELECT id, parent_id FROM public.comments WHERE idea_id=$1 AND deleted_at IS NULL AND created_at >= $2::timestamptz AND created_at < $3::timestamptz
       ORDER BY created_at, id COLLATE "C" LIMIT 501
     ), chain AS (
       SELECT id, parent_id FROM selected
@@ -73,11 +73,11 @@ export class RecapStore {
     // Closed periods only, bounded catch-up: 14 days and eight full weeks.
     const result = await this.pool.query<{ idea_id: string; kind: RecapKind; period_start: string }>(`WITH daily AS (
       SELECT idea_id,'daily'::text AS kind,(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS start,count(*)::int AS total
-      FROM public.comments WHERE created_at >= ($1::date-14)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'
+      FROM public.comments WHERE deleted_at IS NULL AND created_at >= ($1::date-14)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'
         AND created_at < $1::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh' GROUP BY idea_id,start
     ), weekly AS (
       SELECT idea_id,'weekly'::text AS kind,date_trunc('week',created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS start,count(*)::int AS total
-      FROM public.comments WHERE created_at >= (date_trunc('week',$1::date::timestamp)-interval '8 weeks') AT TIME ZONE 'Asia/Ho_Chi_Minh'
+      FROM public.comments WHERE deleted_at IS NULL AND created_at >= (date_trunc('week',$1::date::timestamp)-interval '8 weeks') AT TIME ZONE 'Asia/Ho_Chi_Minh'
         AND created_at < date_trunc('week',$1::date::timestamp) AT TIME ZONE 'Asia/Ho_Chi_Minh' GROUP BY idea_id,start
     ) SELECT p.idea_id,p.kind,p.start::text AS period_start FROM (SELECT * FROM daily UNION ALL SELECT * FROM weekly) p
       LEFT JOIN ideahub_private.recaps r ON r.idea_id=p.idea_id AND r.kind=p.kind AND r.period_start=p.start

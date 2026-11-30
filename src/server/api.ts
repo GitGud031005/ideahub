@@ -19,6 +19,7 @@ import { CloudinaryDiscussionFiles, readDiscussionFile } from "./discussion-uplo
 import { publicAttachment } from "./attachment-record";
 import { GeminiTagSuggester, type TagSuggester } from "./gemini-tags";
 import { tagSuggestionInputSchema } from "@/lib/validation";
+import { COMMENT_REQUEST_BYTES } from "@/lib/comment-content";
 
 export async function handleApi(request: Request, path: string[], repository?: IdeaRepository, authentication?: AuthService, recapping?: RecapService, avatars = new CloudinaryAvatars(), files = new CloudinaryDiscussionFiles(), tagger:TagSuggester = new GeminiTagSuggester()): Promise<Response> {
   try {
@@ -113,7 +114,7 @@ export async function handleApi(request: Request, path: string[], repository?: I
       if(route==="push/unsubscribe"&&method==="POST"){const input=await readJson(request,z.object({endpoint:z.string().max(2048)}).strict());await repo.removePush(user.id,input.endpoint);return json({ok:true});}
       throw new AppError(404,"NOT_FOUND","Không tìm thấy API này");
     }
-    if (!/^ideas(?:\/[^/]+(?:\/(?:delete|join|read|status|members|search|notification-settings|attachments(?:\/[^/]+)?|comments(?:\/(?:stream|[^/]+\/(?:pin|edit|context)))?|recaps(?:\/[^/]+)?))?)?$/.test(route)) throw new AppError(404, "NOT_FOUND", "Không tìm thấy API này");
+    if (!/^ideas(?:\/[^/]+(?:\/(?:delete|join|read|status|members|search|notification-settings|attachments(?:\/[^/]+)?|comments(?:\/(?:stream|[^/]+\/(?:pin|edit|delete|context)))?|recaps(?:\/[^/]+)?))?)?$/.test(route)) throw new AppError(404, "NOT_FOUND", "Không tìm thấy API này");
     const user = await auth.user(token), repo = repository ?? getRepository(), url = new URL(request.url);
     if ((method === "POST" || path[2] === "comments" || path[2] === "recaps" || path[2]==="attachments" || path[2]==="read") && !user) throw new AppError(401, "AUTH_REQUIRED", "Đăng nhập để tham gia cùng mọi người");
     const viewerId = user?.id ?? "__anonymous__";
@@ -140,7 +141,12 @@ export async function handleApi(request: Request, path: string[], repository?: I
       if(method!=="GET")return json({error:{code:"METHOD_NOT_ALLOWED",message:"Dùng GET để mở bình luận"}},405,{Allow:"GET"});
       return json(await repo.getCommentContext(id,path[3]));
     }
-    if(path[2]==="comments"&&path.length===5&&path[4]==="edit"){if(method!=="POST")return json({error:{code:"METHOD_NOT_ALLOWED",message:"Dùng POST để sửa bình luận"}},405,{Allow:"POST"});return json(await repo.editComment(id,path[3],user!,await readJson(request,editCommentSchema)));}
+    if(path[2]==="comments"&&path.length===5&&path[4]==="edit"){if(method!=="POST")return json({error:{code:"METHOD_NOT_ALLOWED",message:"Dùng POST để sửa bình luận"}},405,{Allow:"POST"});return json(await repo.editComment(id,path[3],user!,await readJson(request,editCommentSchema,COMMENT_REQUEST_BYTES)));}
+    if (path[2] === "comments" && path.length === 5 && path[4] === "delete") {
+      if (method !== "POST") return json({ error: { code: "METHOD_NOT_ALLOWED", message: "Dùng POST để xóa tin nhắn" } }, 405, { Allow: "POST" });
+      await readJson(request, z.object({}).strict());
+      return json(await repo.deleteComment(id, path[3], user!.id));
+    }
     if (path[2] === "status") {
       if (method !== "POST") return json({error:{code:"METHOD_NOT_ALLOWED",message:"Dùng POST để thay đổi phân loại"}},405,{Allow:"POST"});
       const input = await readJson(request, updateIdeaStatusSchema);
@@ -195,7 +201,7 @@ export async function handleApi(request: Request, path: string[], repository?: I
         });
       }
       if (method === "GET") { const query = commentQuerySchema.parse(Object.fromEntries(url.searchParams)); return json(await repo.listComments(id, query.cursor, query.limit)); }
-      return json(await repo.createComment(id, user!, await readJson(request, createCommentSchema)), 201);
+      return json(await repo.createComment(id, user!, await readJson(request, createCommentSchema, COMMENT_REQUEST_BYTES)), 201);
     }
     return json({ error: { code: "METHOD_NOT_ALLOWED", message: "Phương thức không được hỗ trợ" } }, 405, { Allow: path[2] === "join" ? "POST" : "GET" });
   } catch (error) { return errorResponse(error); }

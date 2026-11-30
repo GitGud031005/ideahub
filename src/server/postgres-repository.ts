@@ -9,6 +9,7 @@ import type { IdeaRepository } from "./repository";
 import { readIdeaCursor, writeIdeaCursor } from "./idea-pagination";
 import type { Attachment } from "@/lib/domain";
 import type { StoredAttachment } from "./attachment-record";
+import { fitCommentPage } from "./comment-page";
 
 export interface DatabaseExecutor {
   query<Row extends QueryResultRow = QueryResultRow>(sql: string, values?: unknown[]): Promise<{ rows: Row[]; rowCount: number | null }>;
@@ -28,7 +29,7 @@ interface CommentRow {
   id: string; idea_id: string; parent_id: string | null; author_id: string;
   display_name: string; initial: string; avatar_url: string | null; body: string; created_at: Date; read_sequence:string;
   mentions:Mention[];edited_at:Date|null;revision:number;
-  attachments:Attachment[]; pinned_at:Date|null;
+  attachments:Attachment[]; pinned_at:Date|null; deleted_at:Date|null;
 }
 const IDEA_SELECT = `SELECT i.id, CASE WHEN i.status='archived' THEN 'archived' ELSE 'potential' END AS status, (i.status <> 'archived' AND viewer.user_id IS NULL) AS is_new, i.title, i.description, i.category, i.tags, i.creator_id,
   u.display_name, u.initial, u.avatar_url, i.created_at,
@@ -41,7 +42,7 @@ const IDEA_SELECT = `SELECT i.id, CASE WHEN i.status='archived' THEN 'archived' 
   i.creator_id = $1 AS mine
   FROM public.ideas i JOIN public.users u ON u.id = i.creator_id
   LEFT JOIN public.memberships viewer ON viewer.idea_id = i.id AND viewer.user_id = $1`;
-const COMMENT_SELECT = `SELECT c.id, c.idea_id, c.parent_id, c.author_id, c.body, c.created_at, c.read_sequence::text,c.attachments,c.pinned_at,c.mentions,c.edited_at,c.revision,
+const COMMENT_SELECT = `SELECT c.id, c.idea_id, c.parent_id, c.author_id, c.body, c.created_at, c.read_sequence::text,c.attachments,c.pinned_at,c.mentions,c.edited_at,c.revision,c.deleted_at,
   u.display_name, u.initial, u.avatar_url FROM public.comments c JOIN public.users u ON u.id = c.author_id`;
 function idea(row: IdeaRow): Idea {
   return { id: row.id, status: row.status, isNew: row.is_new, title: row.title, description: row.description, category: row.category, tags: row.tags,
@@ -52,6 +53,7 @@ function comment(row: CommentRow): Comment {
   return { id: row.id, ideaId: row.idea_id, parentId: row.parent_id, text: row.body,
     author: { id: row.author_id, name: row.display_name, initial: row.initial, avatarUrl: row.avatar_url }, createdAt: row.created_at.toISOString(),readCursor:row.read_sequence,
     mentions:row.mentions??[],editedAt:row.edited_at?.toISOString()??null,revision:row.revision??0,
+    ...(row.deleted_at ? { deletedAt: row.deleted_at.toISOString() } : {}),
     ...(row.attachments?.length?{attachments:row.attachments}:{}),...(row.pinned_at?{pinnedAt:row.pinned_at.toISOString()}:{}) };
 }
 async function ensureUser(db: Executor, user: Author) {
@@ -90,7 +92,7 @@ export class PostgresIdeaRepository implements IdeaRepository {
     } finally { client.release(broken); }
   }
   async listMembers(ideaId:string,userId:string):Promise<Author[]>{await getIdea(this.pool,ideaId,userId);const r=await this.pool.query(`SELECT u.id,u.display_name,u.initial,u.avatar_url FROM public.memberships m JOIN public.users u ON u.id=m.user_id WHERE m.idea_id=$1 ORDER BY u.display_name,u.id`,[ideaId]);return r.rows.map(u=>({id:u.id,name:u.display_name,initial:u.initial,avatarUrl:u.avatar_url}));}
-  async searchComments(id:string,userId:string,q:string,authorId:string,offset:number):Promise<CommentsPage>{await getIdea(this.pool,id,userId);const values=[id,normalize(q),authorId,offset];const r=await this.pool.query<CommentRow>(`${COMMENT_SELECT} WHERE c.idea_id=$1 AND strpos(c.search_text,$2)>0 AND ($3='' OR c.author_id=$3) ORDER BY c.created_at DESC,c.id DESC LIMIT 31 OFFSET $4`,values);const total=(await this.pool.query<{total:number}>(`SELECT count(*)::int AS total FROM public.comments WHERE idea_id=$1 AND strpos(search_text,$2)>0 AND ($3='' OR author_id=$3)`,values.slice(0,3))).rows[0].total;return {items:r.rows.slice(0,30).map(comment),total,nextCursor:r.rows.length>30?String(offset+30):null};}
+  async searchComments(id:string,userId:string,q:string,authorId:string,offset:number):Promise<CommentsPage>{await getIdea(this.pool,id,userId);const values=[id,normalize(q),authorId,offset];const r=await this.pool.query<CommentRow>(`${COMMENT_SELECT} WHERE c.idea_id=$1 AND c.deleted_at IS NULL AND strpos(c.search_text,$2)>0 AND ($3='' OR c.author_id=$3) ORDER BY c.created_at DESC,c.id DESC LIMIT 31 OFFSET $4`,values);const total=(await this.pool.query<{total:number}>(`SELECT count(*)::int AS total FROM public.comments WHERE idea_id=$1 AND deleted_at IS NULL AND strpos(search_text,$2)>0 AND ($3='' OR author_id=$3)`,values.slice(0,3))).rows[0].total;const items=fitCommentPage(r.rows.map(comment),30);return {items,total,nextCursor:r.rows.length>items.length?String(offset+items.length):null};}
   private async notify(db:Executor,c:Comment,parent?:Comment,old:Mention[]|undefined=undefined){
     const members=old===undefined?(await db.query<{user_id:string}>("SELECT user_id FROM public.memberships WHERE idea_id=$1",[c.ideaId])).rows.map(m=>m.user_id):[];
     const recipients=[...notificationRecipients(c,parent,old,members)];if(!recipients.length)return;
@@ -100,7 +102,7 @@ export class PostgresIdeaRepository implements IdeaRepository {
       JOIN public.memberships membership ON membership.idea_id=$1 AND membership.user_id=recipient.user_id
       ON CONFLICT(user_id,comment_id) DO NOTHING`,[c.ideaId,c.id,c.author.id,recipients.map(()=>randomUUID()),recipients.map(([id])=>id),recipients.map(([,kind])=>kind)]);
   }
-  editComment(ideaId:string,commentId:string,user:Author,input:EditCommentInput){return this.transaction(async db=>{await db.query("SELECT id FROM public.ideas WHERE id=$1 FOR UPDATE",[ideaId]);const row=(await db.query<CommentRow>(`${COMMENT_SELECT} WHERE c.idea_id=$1 AND c.id=$2 FOR UPDATE OF c`,[ideaId,commentId])).rows[0];if(!row)throw notFound();if(row.author_id!==user.id)throw new AppError(403,"NOT_AUTHOR","Bạn chỉ có thể sửa bình luận của mình");if(row.revision!==input.revision)throw new AppError(409,"EDIT_CONFLICT","Bình luận đã thay đổi trên thiết bị khác. Sao chép bản đang sửa rồi tải lại bình luận");if(!input.text&&!row.attachments.length)throw new AppError(422,"EMPTY_COMMENT","Nhập nội dung bình luận");const members=(await db.query(`SELECT user_id FROM public.memberships WHERE idea_id=$1`,[ideaId])).rows.map(u=>({id:u.user_id,name:"",initial:""}));const mentions=checkMentions(input.text,input.mentions,members);if(row.body===input.text&&sameMentions(row.mentions,mentions))return comment(row);await db.query(`UPDATE public.comments SET body=$3,mentions=$4::jsonb,search_text=$5,edited_at=clock_timestamp(),revision=revision+1 WHERE idea_id=$1 AND id=$2`,[ideaId,commentId,input.text,JSON.stringify(mentions),normalize(input.text)]);await db.query("UPDATE public.ideas SET discussion_version=discussion_version+1 WHERE id=$1",[ideaId]);const updated=comment((await db.query<CommentRow>(`${COMMENT_SELECT} WHERE c.id=$1`,[commentId])).rows[0]);await this.notify(db,updated,undefined,row.mentions);return updated;});}
+  editComment(ideaId:string,commentId:string,user:Author,input:EditCommentInput){return this.transaction(async db=>{await db.query("SELECT id FROM public.ideas WHERE id=$1 FOR UPDATE",[ideaId]);const row=(await db.query<CommentRow>(`${COMMENT_SELECT} WHERE c.idea_id=$1 AND c.id=$2 FOR UPDATE OF c`,[ideaId,commentId])).rows[0];if(!row)throw notFound();if(row.author_id!==user.id)throw new AppError(403,"NOT_AUTHOR","Bạn chỉ có thể sửa bình luận của mình");if(row.deleted_at)throw new AppError(409,"COMMENT_DELETED","Tin nhắn đã bị xóa");if(row.revision!==input.revision)throw new AppError(409,"EDIT_CONFLICT","Bình luận đã thay đổi trên thiết bị khác. Sao chép bản đang sửa rồi tải lại bình luận");if(!input.text&&!row.attachments.length)throw new AppError(422,"EMPTY_COMMENT","Nhập nội dung bình luận");const members=(await db.query(`SELECT user_id FROM public.memberships WHERE idea_id=$1`,[ideaId])).rows.map(u=>({id:u.user_id,name:"",initial:""}));const mentions=checkMentions(input.text,input.mentions,members);if(row.body===input.text&&sameMentions(row.mentions,mentions))return comment(row);await db.query(`UPDATE public.comments SET body=$3,mentions=$4::jsonb,search_text=$5,edited_at=clock_timestamp(),revision=revision+1 WHERE idea_id=$1 AND id=$2`,[ideaId,commentId,input.text,JSON.stringify(mentions),normalize(input.text)]);await db.query("UPDATE public.ideas SET discussion_version=discussion_version+1 WHERE id=$1",[ideaId]);const updated=comment((await db.query<CommentRow>(`${COMMENT_SELECT} WHERE c.id=$1`,[commentId])).rows[0]);await this.notify(db,updated,undefined,row.mentions);return updated;});}
   private notification(n:QueryResultRow):RoomNotification{return {id:n.id,userId:n.user_id,ideaId:n.idea_id,ideaTitle:n.title,commentId:n.comment_id,actor:{id:n.actor_id,name:n.display_name,initial:n.initial,avatarUrl:n.avatar_url},kind:n.kind,excerpt:n.body.slice(0,180),createdAt:n.created_at.toISOString(),readAt:n.read_at?.toISOString()??null};}
   async getCommentContext(ideaId:string,commentId:string){
     const result=await this.pool.query<CommentRow>(`${COMMENT_SELECT} WHERE c.id IN (WITH RECURSIVE branch AS (
@@ -108,6 +110,25 @@ export class PostgresIdeaRepository implements IdeaRepository {
       UNION ALL SELECT p.id,p.parent_id,b.depth+1 FROM public.comments p JOIN branch b ON p.id=b.parent_id WHERE p.idea_id=$1 AND b.depth<13
     ) SELECT id FROM branch)`,[ideaId,commentId]);
     if(!result.rows.some(c=>c.id===commentId))throw notFound();return result.rows.map(comment);
+  }
+  async deleteComment(ideaId: string, commentId: string, userId: string) {
+    return this.transaction(async db => {
+      await db.query("SELECT id FROM public.ideas WHERE id=$1 FOR UPDATE", [ideaId]);
+      const key = [ideaId, commentId];
+      const { rows: [current] } = await db.query<CommentRow>(`${COMMENT_SELECT} WHERE c.idea_id=$1 AND c.id=$2 FOR UPDATE OF c`, key);
+      if (!current) throw notFound();
+      if (current.author_id !== userId) throw new AppError(403, "NOT_AUTHOR", "Bạn chỉ có thể xóa tin nhắn của mình");
+      if (current.deleted_at) return comment(current);
+
+      await db.query(`UPDATE public.comments SET body='', attachments='[]', mentions='[]', search_text='',
+        pinned_at=NULL, edited_at=NULL, deleted_at=clock_timestamp(), revision=revision+1
+        WHERE idea_id=$1 AND id=$2`, key);
+      await db.query("DELETE FROM public.discussion_attachments WHERE idea_id=$1 AND comment_id=$2", key);
+      await db.query("DELETE FROM ideahub_private.notifications WHERE idea_id=$1 AND comment_id=$2", key);
+      await db.query("UPDATE public.ideas SET discussion_version=discussion_version+1 WHERE id=$1", [ideaId]);
+      const { rows: [updated] } = await db.query<CommentRow>(`${COMMENT_SELECT} WHERE c.idea_id=$1 AND c.id=$2`, key);
+      return comment(updated);
+    });
   }
   async notificationVersion(userId:string){const row=(await this.pool.query<{version:string}>("SELECT count(*)::text||':'||count(*) FILTER (WHERE read_at IS NULL)::text AS version FROM ideahub_private.notifications WHERE user_id=$1",[userId])).rows[0];return row.version;}
   async listNotifications(userId:string,unreadOnly:boolean,offset:number):Promise<NotificationsPage>{const rows=(await this.pool.query(`SELECT n.*,i.title,c.body,u.display_name,u.initial,u.avatar_url FROM ideahub_private.notifications n JOIN public.ideas i ON i.id=n.idea_id JOIN public.comments c ON c.id=n.comment_id JOIN public.users u ON u.id=n.actor_id WHERE n.user_id=$1 AND (NOT $2::boolean OR n.read_at IS NULL) ORDER BY n.created_at DESC,n.id DESC LIMIT 31 OFFSET $3`,[userId,unreadOnly,offset])).rows;const unread=(await this.pool.query<{total:number}>("SELECT count(*)::int AS total FROM ideahub_private.notifications WHERE user_id=$1 AND read_at IS NULL",[userId])).rows[0].total;return {items:rows.slice(0,30).map(n=>this.notification(n)),unread,nextCursor:rows.length>30?String(offset+30):null};}
@@ -212,8 +233,8 @@ export class PostgresIdeaRepository implements IdeaRepository {
     if (!metadata.idea_exists) throw notFound();
     if (!metadata.cursor_exists) throw new AppError(400, "INVALID_CURSOR", "Vị trí bình luận không hợp lệ");
     const rows = result.rows.filter((row): row is PageRow & CommentRow => row.id !== null);
-    const items = rows.slice(0, limit).map(comment);
-    return { items, total: metadata.total, nextCursor: rows.length > limit ? items.at(-1)?.id ?? null : null };
+    const items = fitCommentPage(rows.map(comment), limit);
+    return { items, total: metadata.total, nextCursor: rows.length > items.length ? items.at(-1)?.id ?? null : null };
   }
   getActivity(ideaId:string){return this.pool.query<{comment_count:number;member_count:number;version:string}>(`SELECT i.discussion_version::text AS version,
     (SELECT count(*)::int FROM public.comments c WHERE c.idea_id=i.id) AS comment_count,
@@ -232,7 +253,7 @@ export class PostgresIdeaRepository implements IdeaRepository {
   pinComment(ideaId:string,commentId:string,userId:string,pinned:boolean){return this.transaction(async db=>{
     if(!(await db.query("SELECT id FROM public.ideas WHERE id=$1 FOR UPDATE",[ideaId])).rowCount)throw notFound();
     if(!(await db.query("SELECT 1 FROM public.memberships WHERE idea_id=$1 AND user_id=$2",[ideaId,userId])).rowCount)throw new AppError(403,"NOT_JOINED","Tham gia ý tưởng để ghim tin nhắn");
-    const found=await db.query<{pinned_at:Date|null}>("SELECT pinned_at FROM public.comments WHERE idea_id=$1 AND id=$2",[ideaId,commentId]);if(!found.rows[0])throw notFound();
+    const found=await db.query<{pinned_at:Date|null}>("SELECT pinned_at FROM public.comments WHERE idea_id=$1 AND id=$2 AND deleted_at IS NULL",[ideaId,commentId]);if(!found.rows[0])throw notFound();
     if(!!found.rows[0].pinned_at===pinned)return;
     if(pinned&&(await db.query<{total:number}>("SELECT count(*)::int AS total FROM public.comments WHERE idea_id=$1 AND pinned_at IS NOT NULL",[ideaId])).rows[0].total>=50)throw new AppError(422,"PIN_LIMIT","Mỗi cuộc thảo luận ghim tối đa 50 tin nhắn");
     await db.query("UPDATE public.comments SET pinned_at=CASE WHEN $3 THEN now() ELSE NULL END WHERE idea_id=$1 AND id=$2",[ideaId,commentId,pinned]);
@@ -241,7 +262,7 @@ export class PostgresIdeaRepository implements IdeaRepository {
   async unreadCounts(userId:string):Promise<UnreadCounts>{
     const result=await this.pool.query<{idea_id:string;unread_count:number}>(`SELECT m.idea_id,count(c.id)::int AS unread_count
       FROM public.memberships m LEFT JOIN public.comments c ON c.idea_id=m.idea_id
-      AND c.read_sequence>m.last_read_sequence AND c.author_id<>m.user_id
+      AND c.read_sequence>m.last_read_sequence AND c.author_id<>m.user_id AND c.deleted_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM public.comment_read_receipts r WHERE r.user_id=m.user_id AND r.comment_id=c.id)
       WHERE m.user_id=$1 GROUP BY m.idea_id`,[userId]);
     return Object.fromEntries(result.rows.map(r=>[r.idea_id,r.unread_count]));
@@ -252,7 +273,7 @@ export class PostgresIdeaRepository implements IdeaRepository {
         EXISTS(SELECT 1 FROM public.memberships WHERE idea_id=$1 AND user_id=$2) AS joined
     ) SELECT viewer.*,c.id FROM viewer LEFT JOIN (
       SELECT c.id FROM public.comments c JOIN public.memberships m ON m.idea_id=c.idea_id AND m.user_id=$2
-      WHERE c.idea_id=$1 AND c.author_id<>$2 AND c.read_sequence>m.last_read_sequence
+      WHERE c.idea_id=$1 AND c.author_id<>$2 AND c.read_sequence>m.last_read_sequence AND c.deleted_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM public.comment_read_receipts r WHERE r.user_id=$2 AND r.comment_id=c.id)
     ) c ON true`,[ideaId,userId]);
     if(!result.rows[0].idea_exists)throw notFound();
@@ -279,12 +300,13 @@ export class PostgresIdeaRepository implements IdeaRepository {
       const mentions=checkMentions(input.text,input.mentions,members);
       const parentId = input.parentId ?? null;
       if (parentId) {
-        const ancestors = await db.query<{ depth: number }>(`WITH RECURSIVE ancestors AS (
-          SELECT id, parent_id, 1 AS depth FROM public.comments WHERE id = $1 AND idea_id = $2
-          UNION ALL SELECT c.id, c.parent_id, a.depth + 1 FROM public.comments c
+        const ancestors = await db.query<{ depth: number; deleted_at: Date | null }>(`WITH RECURSIVE ancestors AS (
+          SELECT id, parent_id, deleted_at, 1 AS depth FROM public.comments WHERE id = $1 AND idea_id = $2
+          UNION ALL SELECT c.id, c.parent_id, c.deleted_at, a.depth + 1 FROM public.comments c
           JOIN ancestors a ON c.id = a.parent_id WHERE c.idea_id = $2 AND a.depth < 13
-        ) SELECT depth FROM ancestors`, [parentId, ideaId]);
+        ) SELECT depth, deleted_at FROM ancestors`, [parentId, ideaId]);
         if (!ancestors.rowCount) throw new AppError(400, "INVALID_PARENT", "Bình luận gốc không thuộc cuộc thảo luận này");
+        if (ancestors.rows.some(a => a.depth === 1 && a.deleted_at)) throw new AppError(409, "COMMENT_DELETED", "Tin nhắn gốc đã bị xóa");
         if (ancestors.rows.some(a => a.depth > 12)) throw new AppError(422, "MAX_DEPTH", "Nhánh trả lời đã quá sâu, hãy trả lời một bình luận gần hơn");
       }
       const id = input.clientId ?? randomUUID();

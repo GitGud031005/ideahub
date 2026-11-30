@@ -9,7 +9,8 @@ export function useFloatingPanel(open:boolean,anchor:RefObject<HTMLElement|null>
   const viewport=window.visualViewport;let frame=0;
   const update=()=>{
    const field=anchor.current,menu=panel.current;if(!field||!menu)return;
-   const rect=field.getBoundingClientRect(),next=floatingPanel(rect,{left:viewport?.offsetLeft??0,top:viewport?.offsetTop??0,width:viewport?.width??window.innerWidth,height:viewport?.height??window.innerHeight},{width:width==="anchor"?rect.width:Math.max(width,minAnchorWidth?rect.width:0),height:Math.min(maxHeight,menu.scrollHeight||maxHeight),preferAbove});
+   const height = menu.scrollHeight + menu.offsetHeight - menu.clientHeight;
+   const rect=field.getBoundingClientRect(),next=floatingPanel(rect,{left:viewport?.offsetLeft??0,top:viewport?.offsetTop??0,width:viewport?.width??window.innerWidth,height:viewport?.height??window.innerHeight},{width:width==="anchor"?rect.width:Math.max(width,minAnchorWidth?rect.width:0),height:Math.min(maxHeight,height||maxHeight),preferAbove});
    setPosition(current=>current&&Object.keys(next).every(key=>current[key as keyof typeof next]===next[key as keyof typeof next])?current:next);
   };
   const schedule=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(update);};

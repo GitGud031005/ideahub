@@ -77,6 +77,6 @@ test("validation rejects empty, oversized and mass-assigned fields", () => {
   assert(!createIdeaSchema.safeParse({ ...input, creator: user }).success);
   assert(!createIdeaSchema.safeParse({ ...input, title: " ", tags: [] }).success);
   assert(!createIdeaSchema.safeParse({ ...input, tags: Array(13).fill("tag") }).success);
-  assert(!createCommentSchema.safeParse({ text: "x".repeat(2001) }).success);
+  assert(!createCommentSchema.safeParse({ text: "từ ".repeat(10_001) }).success);
   assert(!createCommentSchema.safeParse({ text: "hello", author: user }).success);
 });

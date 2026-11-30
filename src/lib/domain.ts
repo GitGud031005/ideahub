@@ -35,6 +35,7 @@ export interface Comment {
   readCursor?: string;
   attachments?: Attachment[];
   pinnedAt?: string | null;
+  deletedAt?: string;
   mentions?:Mention[];editedAt?:string|null;revision?:number;
 }
 export interface Mention {userId:string;name:string;start:number;end:number}

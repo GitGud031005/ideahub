@@ -19,7 +19,7 @@ export function assertSameOrigin(request: Request) {
   }
   if ((origin && origin !== expectedOrigin) || request.headers.get("sec-fetch-site") === "cross-site") throw new AppError(403, "ORIGIN_REJECTED", "Yêu cầu không hợp lệ");
 }
-export async function readJson<T>(request: Request, schema: ZodType<T>): Promise<T> {
+export async function readJson<T>(request: Request, schema: ZodType<T>, maxBytes = 16_384): Promise<T> {
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) throw new AppError(415, "CONTENT_TYPE", "Yêu cầu phải sử dụng JSON");
   const reader = request.body?.getReader();
   if (!reader) throw new AppError(400, "INVALID_JSON", "Nội dung JSON không hợp lệ");
@@ -27,7 +27,7 @@ export async function readJson<T>(request: Request, schema: ZodType<T>): Promise
   while (true) {
     const { done, value } = await reader.read(); if (done) break;
     bytes += value.byteLength;
-    if (bytes > 16384) { await reader.cancel(); throw new AppError(413, "BODY_TOO_LARGE", "Nội dung yêu cầu quá lớn"); }
+    if (bytes > maxBytes) { await reader.cancel(); throw new AppError(413, "BODY_TOO_LARGE", "Nội dung yêu cầu quá lớn"); }
     chunks.push(value);
   }
   let body: unknown;

@@ -7,12 +7,14 @@ import { AppError, notFound } from "./errors";
 import type { DataState, IdeaRecord, StateStore } from "./state";
 import { readIdeaCursor, writeIdeaCursor } from "./idea-pagination";
 import { publicAttachment, type StoredAttachment } from "./attachment-record";
+import { fitCommentPage } from "./comment-page";
 
 /** Shared storage contract implemented by state and PostgreSQL repositories. */
 export interface IdeaRepository {
   listMembers(ideaId:string,userId:string):Promise<Author[]>;
   searchComments(ideaId:string,userId:string,q:string,authorId:string,offset:number):Promise<CommentsPage>;
   editComment(ideaId:string,commentId:string,user:Author,input:EditCommentInput):Promise<Comment>;
+  deleteComment(ideaId: string, commentId: string, userId: string): Promise<Comment>;
   notificationVersion(userId:string):Promise<string>;
   getCommentContext(ideaId:string,commentId:string):Promise<Comment[]>;
   listNotifications(userId:string,unreadOnly:boolean,offset:number):Promise<NotificationsPage>;
@@ -52,9 +54,26 @@ export class StateIdeaRepository implements IdeaRepository {
   constructor(private store: StateStore) {}
   private members(state:DataState,id:string){const room=state.ideas.find(i=>i.id===id);if(!room)throw notFound();const people=[...(state.users??[]),...state.ideas.map(i=>i.creator),...state.comments.map(c=>c.author)];return room.members.map(id=>people.find(p=>p.id===id)??{id,name:`Thành viên ${id.slice(0,4)}`,initial:"TV"});}
   listMembers(id:string,_userId:string){return this.store.read(state=>this.members(state,id));}
-  searchComments(id:string,_userId:string,q:string,authorId:string,offset:number){return this.store.read(state=>{this.members(state,id);const all=state.comments.filter(c=>c.ideaId===id&&(!authorId||c.author.id===authorId)&&normalize(c.text).includes(normalize(q))).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id));return {items:all.slice(offset,offset+30),total:all.length,nextCursor:offset+30<all.length?String(offset+30):null};});}
+  searchComments(id:string,_userId:string,q:string,authorId:string,offset:number){return this.store.read(state=>{this.members(state,id);const all=state.comments.filter(c=>c.ideaId===id&&!c.deletedAt&&(!authorId||c.author.id===authorId)&&normalize(c.text).includes(normalize(q))).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id));const items=fitCommentPage(all.slice(offset,offset+30),30);return {items,total:all.length,nextCursor:offset+items.length<all.length?String(offset+items.length):null};});}
   private notify(state:DataState,c:Comment,parent?:Comment,old:import("@/lib/domain").Mention[]|undefined=undefined){const room=state.ideas.find(i=>i.id===c.ideaId)!;for(const [userId,kind] of notificationRecipients(c,parent,old,room.members)){if(!room.members.includes(userId)||(state.notifications??[]).some(n=>n.userId===userId&&n.commentId===c.id))continue;(state.notifications??=[]).push({id:randomUUID(),userId,kind,ideaId:c.ideaId,ideaTitle:room.title,commentId:c.id,actor:c.author,excerpt:c.text.slice(0,180),createdAt:new Date().toISOString(),readAt:null,pushState:state.mutedRooms?.[userId]?.includes(c.ideaId)?"sent":"pending"});}}
-  editComment(id:string,commentId:string,user:Author,input:EditCommentInput){return this.store.transact(state=>{const c=state.comments.find(c=>c.ideaId===id&&c.id===commentId);if(!c)throw notFound();if(c.author.id!==user.id)throw new AppError(403,"NOT_AUTHOR","Bạn chỉ có thể sửa bình luận của mình");if((c.revision??0)!==input.revision)throw new AppError(409,"EDIT_CONFLICT","Bình luận đã thay đổi trên thiết bị khác. Sao chép bản đang sửa rồi tải lại bình luận");if(!input.text&&!c.attachments?.length)throw new AppError(422,"EMPTY_COMMENT","Nhập nội dung bình luận");const mentions=checkMentions(input.text,input.mentions,this.members(state,id)),old=c.mentions??[];if(c.text===input.text&&sameMentions(old,mentions))return c;c.text=input.text;c.mentions=mentions;c.editedAt=new Date().toISOString();c.revision=(c.revision??0)+1;const room=state.ideas.find(i=>i.id===id)!;room.discussionVersion=(room.discussionVersion??0)+1;for(const n of state.notifications??[])if(n.commentId===c.id)n.excerpt=c.text.slice(0,180);this.notify(state,c,undefined,old);return c;});}
+  editComment(id:string,commentId:string,user:Author,input:EditCommentInput){return this.store.transact(state=>{const c=state.comments.find(c=>c.ideaId===id&&c.id===commentId);if(!c)throw notFound();if(c.author.id!==user.id)throw new AppError(403,"NOT_AUTHOR","Bạn chỉ có thể sửa bình luận của mình");if(c.deletedAt)throw new AppError(409,"COMMENT_DELETED","Tin nhắn đã bị xóa");if((c.revision??0)!==input.revision)throw new AppError(409,"EDIT_CONFLICT","Bình luận đã thay đổi trên thiết bị khác. Sao chép bản đang sửa rồi tải lại bình luận");if(!input.text&&!c.attachments?.length)throw new AppError(422,"EMPTY_COMMENT","Nhập nội dung bình luận");const mentions=checkMentions(input.text,input.mentions,this.members(state,id)),old=c.mentions??[];if(c.text===input.text&&sameMentions(old,mentions))return c;c.text=input.text;c.mentions=mentions;c.editedAt=new Date().toISOString();c.revision=(c.revision??0)+1;const room=state.ideas.find(i=>i.id===id)!;room.discussionVersion=(room.discussionVersion??0)+1;for(const n of state.notifications??[])if(n.commentId===c.id)n.excerpt=c.text.slice(0,180);this.notify(state,c,undefined,old);return c;});}
+  deleteComment(ideaId: string, commentId: string, userId: string) {
+    return this.store.transact(state => {
+      const room = state.ideas.find(idea => idea.id === ideaId);
+      const comment = state.comments.find(item => item.ideaId === ideaId && item.id === commentId);
+      if (!room || !comment) throw notFound();
+      if (comment.author.id !== userId) throw new AppError(403, "NOT_AUTHOR", "Bạn chỉ có thể xóa tin nhắn của mình");
+      if (comment.deletedAt) return comment;
+      Object.assign(comment, {
+        text: "", mentions: [], attachments: [], pinnedAt: null, editedAt: null,
+        deletedAt: new Date().toISOString(), revision: (comment.revision ?? 0) + 1,
+      });
+      state.attachments = state.attachments?.filter(item => item.ideaId !== ideaId || item.commentId !== commentId);
+      state.notifications = state.notifications?.filter(item => item.ideaId !== ideaId || item.commentId !== commentId);
+      room.discussionVersion = (room.discussionVersion ?? 0) + 1;
+      return comment;
+    });
+  }
   getCommentContext(ideaId:string,commentId:string){return this.store.read(state=>{
     const items:Comment[]=[],seen=new Set<string>();let id:string|null=commentId;
     while(id&&!seen.has(id)){seen.add(id);const c=state.comments.find(c=>c.ideaId===ideaId&&c.id===id);if(!c)throw notFound();items.push(c);id=c.parentId;}
@@ -85,16 +104,16 @@ export class StateIdeaRepository implements IdeaRepository {
   pinComment(ideaId:string,commentId:string,userId:string,pinned:boolean){return this.store.transact(state=>{
     const idea=state.ideas.find(i=>i.id===ideaId);if(!idea)throw notFound();
     if(!idea.members.includes(userId))throw new AppError(403,"NOT_JOINED","Tham gia ý tưởng để ghim tin nhắn");
-    const c=state.comments.find(c=>c.ideaId===ideaId&&c.id===commentId);if(!c)throw notFound();
+    const c=state.comments.find(c=>c.ideaId===ideaId&&c.id===commentId&&!c.deletedAt);if(!c)throw notFound();
     if(pinned&&!c.pinnedAt&&state.comments.filter(c=>c.ideaId===ideaId&&c.pinnedAt).length>=50)throw new AppError(422,"PIN_LIMIT","Mỗi cuộc thảo luận ghim tối đa 50 tin nhắn");
     if(!!c.pinnedAt!==pinned){c.pinnedAt=pinned?new Date().toISOString():null;idea.discussionVersion=(idea.discussionVersion??0)+1;}
   });}
-  unreadCounts(userId:string){return this.store.read(state=>Object.fromEntries(state.ideas.filter(i=>i.members.includes(userId)).map(i=>[i.id,state.comments.filter((c,n)=>c.ideaId===i.id&&c.author.id!==userId&&BigInt(c.readCursor??String(n+1))>BigInt(i.memberReadCursor?.[userId]??"0")&&!i.memberReadComments?.[userId]?.includes(c.id)).length])));}
+  unreadCounts(userId:string){return this.store.read(state=>Object.fromEntries(state.ideas.filter(i=>i.members.includes(userId)).map(i=>[i.id,state.comments.filter((c,n)=>c.ideaId===i.id&&!c.deletedAt&&c.author.id!==userId&&BigInt(c.readCursor??String(n+1))>BigInt(i.memberReadCursor?.[userId]??"0")&&!i.memberReadComments?.[userId]?.includes(c.id)).length])));}
   unreadCommentIds(ideaId:string,userId:string){return this.store.read(state=>{
     const idea=state.ideas.find(i=>i.id===ideaId);if(!idea)throw notFound();
     if(!idea.members.includes(userId))throw new AppError(403,"NOT_JOINED","Tham gia ý tưởng để xem tin chưa đọc");
     const read=new Set(idea.memberReadComments?.[userId]??[]);
-    return state.comments.filter((c,n)=>c.ideaId===ideaId&&c.author.id!==userId&&BigInt(c.readCursor??String(n+1))>BigInt(idea.memberReadCursor?.[userId]??"0")&&!read.has(c.id)).map(c=>c.id);
+    return state.comments.filter((c,n)=>c.ideaId===ideaId&&!c.deletedAt&&c.author.id!==userId&&BigInt(c.readCursor??String(n+1))>BigInt(idea.memberReadCursor?.[userId]??"0")&&!read.has(c.id)).map(c=>c.id);
   });}
   markRead(ideaId:string,userId:string,commentIds:string|string[]){return this.store.transact(state=>{
     const idea=state.ideas.find(i=>i.id===ideaId);if(!idea)throw notFound();if(!idea.members.includes(userId))throw new AppError(403,"NOT_JOINED","Tham gia ý tưởng trước khi đánh dấu đã đọc");
@@ -173,7 +192,8 @@ export class StateIdeaRepository implements IdeaRepository {
       const all = state.comments.filter(c => c.ideaId === ideaId).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id));
       const index = cursor ? all.findIndex(c => c.id === cursor) : -1;
       if (cursor && index < 0) throw new AppError(400, "INVALID_CURSOR", "Vị trí bình luận không hợp lệ");
-      const items = all.slice(index + 1, index + 1 + limit).map(c=>({...c,readCursor:c.readCursor??String(state.comments.indexOf(c)+1)}));
+      const candidates = all.slice(index + 1, index + 1 + limit).map(c=>({...c,readCursor:c.readCursor??String(state.comments.indexOf(c)+1)}));
+      const items = fitCommentPage(candidates, limit);
       return { items, total: all.length, nextCursor: index + 1 + items.length < all.length ? items.at(-1)?.id ?? null : null };
     });
   }
@@ -191,6 +211,7 @@ export class StateIdeaRepository implements IdeaRepository {
       while (parent) {
         const entry = state.comments.find(c => c.id === parent && c.ideaId === ideaId);
         if (!entry) throw new AppError(400, "INVALID_PARENT", "Bình luận gốc không thuộc cuộc thảo luận này");
+        if (parent === parentId && entry.deletedAt) throw new AppError(409, "COMMENT_DELETED", "Tin nhắn gốc đã bị xóa");
         if (seen.has(parent) || ++depth > 12) throw new AppError(422, "MAX_DEPTH", "Nhánh trả lời đã quá sâu, hãy trả lời một bình luận gần hơn");
         seen.add(parent); parent = entry.parentId;
       }

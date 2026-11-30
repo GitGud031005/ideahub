@@ -13,6 +13,75 @@ import {handleApi} from "../src/server/api";
 import {AuthService,MemoryAuthStore} from "../src/server/auth";
 import {SESSION_COOKIE} from "../src/server/session";
 
+for (const mode of ["memory", "postgres"] as const) test(`${mode}: block messages support 10,000 words and owner deletion preserves replies`, async () => {
+  const db = mode === "postgres" ? await embeddedPool() : null;
+  const repo = db ? new PostgresIdeaRepository(db.pool) : new StateIdeaRepository(new MemoryStore());
+  const auth = new AuthService(new MemoryAuthStore());
+  const { user: author } = await auth.google({ subject: "long-author", name: "Tác giả", avatarUrl: null });
+  const { user: reader } = await auth.google({ subject: "long-reader", name: "Bạn", avatarUrl: null });
+  const { token: authorToken } = await auth.issueSession(author, null);
+  const { token: readerToken } = await auth.issueSession(reader, null);
+  try {
+    const room = await repo.createIdea(author, { title: "Tin nhắn dài", description: "Kiểm thử", tags: [] });
+    await repo.joinIdea(room.id, reader.id, reader);
+    const file: StoredAttachment = {
+      id: randomUUID(), ideaId: room.id, ownerId: author.id, assetId: "private-asset",
+      name: "notes.txt", mime: "text/plain", size: 10, kind: "file", url: "/file",
+      commentId: null, createdAt: new Date().toISOString(),
+    };
+    await repo.saveAttachment(file);
+    const call = (tail: string, body: unknown, token = authorToken, origin = "https://ideahub.test") => handleApi(
+      new Request(`https://ideahub.test/api/ideas/${room.id}/${tail}`, {
+        method: "POST", headers: { "content-type": "application/json", origin, cookie: `${SESSION_COOKIE}=${token}` },
+        body: JSON.stringify(body),
+      }), ["ideas", room.id, ...tail.split("/")], repo, auth,
+    );
+    const prefix = "tiếng ".repeat(9_999);
+    const text = prefix + "@Bạn";
+    const mentions = [{ userId: reader.id, name: reader.name, start: prefix.length, end: text.length }];
+    const sent = await call("comments", { text, mentions, attachmentIds: [file.id] });
+    assert.equal(sent.status, 201);
+    const original = await sent.json();
+    assert.equal(original.text, text);
+    assert.deepEqual(original.mentions, mentions);
+    const editedText = text.replace("tiếng", "việt");
+    const shiftedMentions = mentions.map(mention => ({ ...mention, start: mention.start - 1, end: mention.end - 1 }));
+    const edited = await call(`comments/${original.id}/edit`, { text: editedText, mentions: shiftedMentions, revision: 0 });
+    assert.equal(edited.status, 200);
+    assert.equal((await edited.json()).text, editedText);
+    assert.equal((await call("comments", { text: text + " thêm" })).status, 422);
+    assert.equal((await call(`comments/${original.id}/edit`, { text: text + " thêm", revision: 1 })).status, 422);
+
+    const reply = await repo.createComment(room.id, reader, { text: "Đã đọc", parentId: original.id });
+    await repo.pinComment(room.id, original.id, author.id, true);
+    const endpoint = `comments/${original.id}/delete`;
+    assert.equal((await call(endpoint, {}, "")).status, 401);
+    assert.equal((await call(endpoint, {}, readerToken)).status, 403);
+    assert.equal((await call(endpoint, {}, authorToken, "https://elsewhere.test")).status, 403);
+    assert.equal((await repo.unreadCounts(reader.id))[room.id], 1);
+    const removed = await call(endpoint, {});
+    assert.equal(removed.status, 200);
+    const tombstone = await removed.json();
+    assert(tombstone.deletedAt);
+    assert.equal(tombstone.text, "");
+    assert.equal(tombstone.pinnedAt ?? null, null);
+    assert.equal(tombstone.attachments?.length ?? 0, 0);
+    assert.deepEqual(tombstone.mentions, []);
+    const repeated = await call(endpoint, {});
+    assert.equal((await repeated.json()).deletedAt, tombstone.deletedAt);
+    assert.equal((await repo.getCommentContext(room.id, reply.id)).find(comment => comment.id === original.id)?.deletedAt, tombstone.deletedAt);
+    assert.equal((await repo.listComments(room.id)).items.find(comment => comment.id === reply.id)?.parentId, original.id);
+    assert.deepEqual(await repo.unreadCommentIds(room.id, reader.id), []);
+    assert.equal((await repo.searchComments(room.id, reader.id, "việt", "", 0)).total, 0);
+    assert.equal((await repo.listNotifications(reader.id, false, 0)).items.length, 0);
+    await assert.rejects(repo.getAttachment(room.id, file.id, author.id), { code: "NOT_FOUND" });
+    await assert.rejects(repo.editComment(room.id, original.id, author, { text: "Khôi phục", revision: tombstone.revision }), { code: "COMMENT_DELETED" });
+    await assert.rejects(repo.createComment(room.id, reader, { text: "Trả lời", parentId: original.id }), { code: "COMMENT_DELETED" });
+  } finally {
+    await db?.close();
+  }
+});
+
 for(const mode of ["memory","postgres"] as const)test(`${mode}: attachment ownership/binding and pin changes preserve retries, privacy and unread counts`,async()=>{
   const db=mode==="postgres"?await embeddedPool():null;
   const repo:IdeaRepository=db?new PostgresIdeaRepository(db.pool):new StateIdeaRepository(new MemoryStore());
@@ -51,6 +120,24 @@ function requestFile(name:string,contents:BlobPart,type="text/plain"){
   const form=new FormData();form.set("file",new Blob([contents],{type}),name);
   return new Request("https://ideahub.test/api/files",{method:"POST",body:form});
 }
+test("large block messages are paginated without truncating or skipping messages", async () => {
+  const repo = new StateIdeaRepository(new MemoryStore());
+  const author = { id: "long-pages", name: "A", initial: "A" };
+  const room = await repo.createIdea(author, { title: "Tin nhắn dài", description: "Phân trang", tags: [] });
+  const text = "abcdefghijklmnopqrstuvwxy ".repeat(9_999) + "cuối";
+  const supported = text.slice(0, 245_000);
+  const written = [];
+  for (let i = 0; i < 14; i++) written.push(await repo.createComment(room.id, author, { text: supported }));
+  const first = await repo.listComments(room.id);
+  assert(first.nextCursor);
+  assert(Buffer.byteLength(JSON.stringify(first)) < 3_100_000);
+  const second = await repo.listComments(room.id, first.nextCursor);
+  assert.equal(second.nextCursor, null);
+  const items = [...first.items, ...second.items];
+  assert.equal(items.length, written.length);
+  assert.deepEqual(new Set(items.map(item => item.id)), new Set(written.map(item => item.id)));
+  assert(items.every(item => item.text === supported));
+});
 test("uploads validate bytes, type, size and multipart shape; signed private delivery never exposes credentials",async()=>{
   const file=await readDiscussionFile(requestFile("notes.txt","Meeting notes"));assert.equal(file.kind,"file");
   for(const [name,bytes,type] of [["script.svg","<svg/>","image/svg+xml"],["fake.png","not a PNG","image/png"],["bad.txt",new Uint8Array([0,255]),"text/plain"]] as const)await assert.rejects(readDiscussionFile(requestFile(name,bytes,type)),{code:"FILE_TYPE"});
