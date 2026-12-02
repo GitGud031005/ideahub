@@ -2,8 +2,32 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildCommentForest } from "../src/lib/format";
 import { avatarCrop } from "../src/lib/avatar-crop";
+import { addHighlight, parseHighlights } from "../src/lib/idea-highlights";
 import { mergeComments, type PendingComment } from "../src/lib/comment-outbox";
 import type { Comment } from "../src/lib/domain";
+
+test("highlight ranges merge overlaps, keep adjacent marks independent and validate saved offsets", () => {
+  const ranges = [{ start: 4, end: 8 }, { start: 10, end: 16 }];
+  assert.deepEqual(addHighlight(ranges, { start: 6, end: 12 }), [{ start: 4, end: 16 }]);
+  assert.deepEqual(addHighlight(ranges, { start: 0, end: 4 }), [{ start: 0, end: 4 }, ...ranges]);
+  assert.deepEqual(parseHighlights(JSON.stringify({ description: ranges, invalid: [{ start: -1, end: 2 }] })), { description: ranges });
+});
+
+test("highlights span plain text, mentions and links without changing text offsets", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { HighlightableText } = await import("../src/components/comment-text");
+  const { HighlightRanges } = await import("../src/components/idea-highlights");
+  const text = "Hi 👋 @An xem https://example.com nhé";
+  const mentionAt = text.indexOf("@An"), start = text.indexOf("👋"), end = text.indexOf("example") + 7;
+  const html = renderToStaticMarkup(createElement(HighlightRanges.Provider, { value: { message: [{ start, end }] } },
+    createElement(HighlightableText, { text, source: "message", comment: true, mentions: [{ userId: "a", name: "An", start: mentionAt, end: mentionAt + 3 }] })));
+  assert.equal(html.replace(/<[^>]+>/g, ""), text);
+  assert.equal((html.match(/<mark\b/g) ?? []).length, 4);
+  assert.equal((html.match(/tabindex="0"/g) ?? []).length, 2);
+  assert.match(html, /class="ih-mention"[^>]*><mark[^>]*>@An<\/mark>/);
+  assert.match(html, /data-highlight-href="https:\/\/example\.com\/"/);
+});
 
 test("sort applies to roots, siblings and nested siblings while preserving parents",()=>{
   const items=[{id:"root",parentId:null,createdAt:"2026-10-01"},{id:"other",parentId:null,createdAt:"2026-10-02"},{id:"a",parentId:"root",createdAt:"2026-10-03"},{id:"b",parentId:"root",createdAt:"2026-10-04"},{id:"c",parentId:"a",createdAt:"2026-10-05"},{id:"d",parentId:"a",createdAt:"2026-10-06"}];

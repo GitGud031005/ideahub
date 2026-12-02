@@ -661,6 +661,19 @@ body{padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inse
 .ih-comment-popover .ih-comment-delete-action{color:#a3241a}
 .ih-comment-text[data-deleted]{color:#77776b;font-style:italic}
 .ih-comment-popover [role=menuitem]:hover,.ih-comment-popover [role=menuitem]:focus-visible{background:#f3f3ed}
+.ih-highlight-pen[aria-pressed=true]{background:#fff2b3;border-color:#d9ac37;color:#684a06}
+.ih-highlight-pen:disabled{opacity:.45}
+.ih-about-actions{display:flex;align-items:center;gap:6px}
+.ih-highlight-pen.ih-aside-highlight-pen{display:none}
+@media(max-width:760px){.ih-highlight-pen.ih-aside-highlight-pen{display:inline-flex}}
+.ih-discussion[data-highlighting] [data-highlight-source],.ih-discussion[data-highlighting] [data-highlight-source] a{cursor:text;user-select:text;-webkit-user-select:text;-webkit-user-drag:none}
+.ih-discussion[data-highlighting] [data-highlight-source]::selection,.ih-discussion[data-highlighting] [data-highlight-source] *::selection{background:#f7d45d;color:#34280d}
+.ih-text-highlight{color:#332808;background:#ffe581;cursor:pointer;border-radius:2px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.ih-text-highlight:hover{background:#ffda5a}
+.ih-text-highlight:focus-visible{outline:2px solid #876005;outline-offset:2px}
+.ih-highlight-popover button,.ih-highlight-popover a{display:flex;align-items:center;gap:9px;width:100%;min-height:44px;padding:8px 10px;text-align:left;white-space:nowrap;border:0;border-radius:5px;background:transparent;color:#55554a;font-size:12px}
+.ih-highlight-popover .ih-highlight-remove{color:#a3241a}
+.ih-highlight-popover button:is(:hover,:focus-visible),.ih-highlight-popover a:is(:hover,:focus-visible){background:#f3f3ed}
 .ih-attachment-viewer>header{position:sticky;top:0;z-index:2;background:#151515}
 .ih-attachment-viewer>header>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ih-attachment-viewer>header button,.ih-attachment-viewer>header a{flex-shrink:0;min-width:44px;min-height:44px}

@@ -22,4 +22,12 @@
  .sort.sort :global(.ih-picker-trigger)>span,.sort.sort :global(.ih-picker-trigger)>svg{display:none}
  .sort.sort>:global(.ih-sort-compact-icon){left:50%;transform:translate(-50%,-50%)}
 }
-@media(max-width:400px){.actions.actions{gap:3px}}
+@container discussion-toolbar (max-width:400px){
+ .actions.actions{gap:3px}
+ .header :global(.ih-discussion-heading){flex-shrink:1;min-width:0}
+ .header :global(.ih-discussion-heading h1){display:block;min-width:0;overflow:hidden;text-overflow:ellipsis}
+ .header :global(.ih-discussion-heading .ih-comment-count){display:none}
+}
+@container discussion-toolbar (max-width:324px){
+ .header :global(.ih-discussion-heading h1){position:absolute;width:1px;height:1px;clip-path:inset(50%)}
+}
