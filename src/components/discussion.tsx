@@ -26,7 +26,7 @@ import { SharedFiles } from "./shared-files";
 import { AttachmentViewer } from "./attachment-view";
 import {RoomSearch} from "./room-search";
 import {NotificationBell} from "./notification-bell";
-import { RoomScrollActivity, restoreRoomScroll, type RoomScrollAnchor } from "@/lib/room-scroll";
+import { latestEdgeDistance, RoomScrollActivity, restoreRoomScroll, type RoomScrollAnchor } from "@/lib/room-scroll";
 import {extendOpenReplies} from "@/lib/live-room-feed";
 import {useRoomFeed} from "./use-room-feed";
 
@@ -34,7 +34,8 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
   const session = useSession(), { user, requestLogin } = useAuth(), client = useQueryClient(), { sidebarOpen, setSidebarOpen } = useUi();
   const highlightRoot = useRef<HTMLElement>(null);
   const highlights = useIdeaHighlights(highlightRoot, id, user?.id);
-  const [sort, setSort] = useState<CommentSort>("new"), [target, setTarget] = useState<string | null>(null), [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [sort, setSort] = useState<CommentSort>("old"), [target, setTarget] = useState<string | null>(null), [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [awayFromLatest, setAwayFromLatest] = useState(false);
   const reveal = useRef<HTMLButtonElement>(null), close = useRef<HTMLButtonElement>(null), panel = useRef<HTMLElement>(null), joinAttempted = useRef(false);
   const [mobile, setMobile] = useState(false),[selectedImage,setSelectedImage]=useState<Attachment|null>(null);
   const [searchOpen,setSearchOpen]=useState(false),[navigationError,setNavigationError]=useState(""),[navigationLoading,setNavigationLoading]=useState(false);
@@ -42,6 +43,9 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
   const navigationSequence=useRef(0),positioning=useRef(false),scrollIdle=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),scrollActivity=useRef(new RoomScrollActivity()),failedTarget=useRef("");
   const anchor=useRef<RoomScrollAnchor|null>(null),searchButton=useRef<HTMLButtonElement>(null);
   const scrollBox = useRef<HTMLElement>(null), followLatest = useRef(true), previousSort = useRef(sort);
+  const pendingRootScroll = useRef<string | null>(null);
+  const bottomRetry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const programmaticBottom = useRef<number | null>(null);
   const idea = useQuery({ queryKey: ["idea", id], queryFn: ({ signal }) => api<Idea>(`/ideas/${encodeURIComponent(id)}`, { signal }), enabled: !!session.data, refetchInterval: 5000 });
   const liveInterval = useLiveComments(id, user?.id, !!idea.data);
   const comments = useQuery({ queryKey: ["comments", id, user?.id], queryFn: ({ signal }) => fetchComments(id, signal), enabled: !!user && !!idea.data, refetchInterval: liveInterval, refetchOnWindowFocus: "always", refetchOnReconnect: "always" });
@@ -105,23 +109,47 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
   useLayoutEffect(() => {
     const box = scrollBox.current,previousIds=previousThread.current;
     previousThread.current=new Set(thread.map(c=>c.id));
+    const sentRoot = pendingRootScroll.current;
+    const showSentRoot = !!sentRoot && previousThread.current.has(sentRoot);
+    if (showSentRoot) pendingRootScroll.current = null;
     if (previousSort.current !== sort) {
       previousSort.current = sort;
-      if (box) { box.scrollTop = 0; followLatest.current = sort==="new"||sort==="old"&&box.scrollHeight <= box.clientHeight + 96; }
+      anchor.current = null;
+      if (box && !positioning.current) {
+        followLatest.current = sort !== "discussed";
+        setAwayFromLatest(false);
+        if (sort === "old") {
+          scrollToBottom(box);
+          feed.releaseRoots();
+        } else if (box.scrollTop !== 0) box.scrollTop = 0;
+      }
       return;
     }
     if(box&&!positioning.current){
+      if (sort === "old" && (showSentRoot || !previousIds.size && thread.length > 0)) {
+        anchor.current = null;
+        followLatest.current = true;
+        setAwayFromLatest(false);
+        scrollToBottom(box);
+        if (showSentRoot) feed.releaseRoots();
+        return;
+      }
       const moving=scrollActivity.current.active(performance.now());
       // Coordinates within the content exclude the user's own scroll distance.
-      if(moving){anchor.current=null;return;}
+      if(moving){
+        anchor.current=null;
+        if (sort === "old" && followLatest.current) maintainBottom(box);
+        return;
+      }
       const el=anchor.current?document.getElementById(anchor.current.id):null;
       const offset=el?el.getBoundingClientRect().top-box.getBoundingClientRect().top+box.scrollTop:undefined;
       const delta=offset!==undefined&&anchor.current?offset-anchor.current.offset:undefined;
       const anchored=anchor.current?thread.find(c=>`comment-${c.id}`===anchor.current!.id):undefined;
       // A new sibling belongs at the visible anchor in newest-first order.
       // Compensating its insertion would hide it above the pane and trigger an alert.
-      const liveSibling=sort!=="discussed"&&!!anchored?.parentId&&thread.some(c=>c.parentId===anchored.parentId&&!previousIds.has(c.id));
-      restoreRoomScroll(box,false,sort==="old"&&followLatest.current,!followLatest.current&&!liveSibling?delta:undefined);
+      const liveSibling=sort==="new"&&!!anchored?.parentId&&thread.some(c=>c.parentId===anchored.parentId&&!previousIds.has(c.id));
+      if (sort === "old" && followLatest.current) scrollToBottom(box);
+      else restoreRoomScroll(box,false,false,!followLatest.current&&!liveSibling?delta:undefined);
       // Notification navigation can finish while a newest-first sibling arrives.
       // Keep that incoming sibling on screen when the opened target is still visible.
       const opened=requestedComment?thread.find(c=>c.id===requestedComment):undefined;
@@ -136,10 +164,28 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
       if(anchor.current&&offset!==undefined)anchor.current.offset=offset;
     }
   }, [thread, sort]);
+  const hasMessages = thread.length > 0;
+  useLayoutEffect(() => {
+    const box = scrollBox.current;
+    const list = box?.querySelector(".ih-comment-list");
+    if (sort !== "old" || !box || !list) return;
+    const observer = new ResizeObserver(() => maintainBottom(box));
+    observer.observe(box);
+    observer.observe(list);
+    return () => {
+      observer.disconnect();
+      clearTimeout(bottomRetry.current);
+      programmaticBottom.current = null;
+    };
+  }, [hasMessages, sort, user?.id]);
   function submit(text:string,parentId:string|null=null,files:File[]=[],mentions:Mention[]=[]){
     const entry=outbox.enqueue(text,parentId,files,mentions);if(!entry)return;
     if(parentId)setExpanded(current=>{const next=new Set(current),seen=new Set<string>();let parent:string|null=parentId;while(parent&&!seen.has(parent)){seen.add(parent);next.add(parent);parent=thread.find(c=>c.id===parent)?.parentId??null;}return next;});
-    if(!parentId)requestAnimationFrame(()=>document.getElementById(`comment-${entry.id}`)?.scrollIntoView({block:"nearest",behavior:"instant"}));
+    if (!parentId && sort === "old") {
+      pendingRootScroll.current = entry.id;
+      cancelNavigation();
+    }
+    else if (!parentId) requestAnimationFrame(()=>document.getElementById(`comment-${entry.id}`)?.scrollIntoView({block:"nearest",behavior:"instant"}));
   }
   function toggleSidebar(open: boolean) { setSearchOpen(false);setSidebarOpen(open); requestAnimationFrame(() => (open ? close : reveal).current?.focus({ preventScroll: true })); }
   async function revealComment(commentId:string,instant=false){
@@ -168,7 +214,7 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
     const box=scrollBox.current,el=document.getElementById(`comment-${navigation.commentId}`);
     if(!box||!el||mobile&&sidebarOpen)return;
     let timer:ReturnType<typeof setTimeout>|undefined,frame=0,observer:ResizeObserver|undefined;
-    const finish=()=>{if(navigation.sequence!==navigationSequence.current)return;positioning.current=false;followLatest.current=sort==="old"?box.scrollHeight-box.scrollTop-box.clientHeight<96:sort==="new"&&box.scrollTop<96;anchor.current={id:el.id,offset:el.getBoundingClientRect().top-box.getBoundingClientRect().top+box.scrollTop};setNavigation(null);setNavigationLoading(false);};
+    const finish=()=>{if(navigation.sequence!==navigationSequence.current)return;positioning.current=false;updateLatestPosition(box);anchor.current={id:el.id,offset:el.getBoundingClientRect().top-box.getBoundingClientRect().top+box.scrollTop};setNavigation(null);setNavigationLoading(false);};
     // Two frames allow viewport/composer CSS to settle after a mobile dialog closes.
     frame=requestAnimationFrame(()=>{frame=requestAnimationFrame(()=>{
       if(navigation.sequence!==navigationSequence.current)return;
@@ -194,6 +240,62 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
   useEffect(()=>{if(!requestedComment){deepLinkDone.current="";return;}const key=`${id}:${user?.id}:${requestedComment}`;if(!user||!comments.data||deepLinkDone.current===key)return;deepLinkDone.current=key;void revealCommentRef.current(requestedComment,true);},[id,user?.id,requestedComment,comments.data]);
   useEffect(()=>{const handler=(event:MessageEvent)=>{if(event.data?.type!=="CHECK_COMMENT")return;const el=document.getElementById(`comment-${event.data.commentId}`),box=scrollBox.current,a=el?.getBoundingClientRect(),b=box?.getBoundingClientRect();event.ports[0]?.postMessage({visible:!!user&&user.id===event.data.userId&&!document.hidden&&document.hasFocus()&&!!el?.getClientRects().length&&!!a&&!!b&&a.bottom>b.top&&a.top<b.bottom&&!(mobile&&sidebarOpen),userId:user?.id??null});};navigator.serviceWorker?.addEventListener("message",handler);return()=>navigator.serviceWorker?.removeEventListener("message",handler);},[user,mobile,sidebarOpen]);
   function cancelNavigation(){if(!positioning.current)return;navigationSequence.current++;positioning.current=false;setNavigation(null);setNavigationLoading(false);}
+  function scrollToBottom(box: HTMLElement) {
+    const previous = box.scrollTop;
+    restoreRoomScroll(box, false, true);
+    if (box.scrollTop !== previous) programmaticBottom.current = box.scrollTop;
+  }
+  function maintainBottom(box: HTMLElement) {
+    clearTimeout(bottomRetry.current);
+    if (positioning.current || !followLatest.current || box.querySelector(".ih-reply-form")) return;
+    if (scrollActivity.current.active(performance.now())) {
+      bottomRetry.current = setTimeout(() => maintainBottom(box), 220);
+    } else {
+      scrollToBottom(box);
+    }
+  }
+  function updateLatestPosition(box: HTMLElement) {
+    const distance = latestEdgeDistance(box, sort);
+    followLatest.current = distance < (sort === "old" ? 24 : 96);
+    setAwayFromLatest(sort === "old" && !followLatest.current);
+    if (sort === "old" && distance <= 1 && feed.queued.some(comment => !comment.parentId)) feed.releaseRoots();
+  }
+  function jumpToLatest(focus = false) {
+    cancelNavigation();
+    anchor.current = null;
+    followLatest.current = true;
+    setAwayFromLatest(false);
+    feed.releaseRoots();
+    requestAnimationFrame(() => {
+      const box = scrollBox.current;
+      if (!box || positioning.current) return;
+      scrollToBottom(box);
+      updateLatestPosition(box);
+      if (focus) box.focus({ preventScroll: true });
+    });
+  }
+  function showNewMessages() {
+    if (sort === "old" && feed.queued.every(comment => !comment.parentId)) {
+      jumpToLatest(true);
+      return;
+    }
+    const first = feed.release();
+    if (first) void revealComment(first);
+  }
+  function toggleReplies(commentId: string) {
+    if (!expanded.has(commentId)) feed.releaseBranch(commentId);
+    if (sort === "old") followLatest.current = false;
+    setExpanded(current => {
+      const next = new Set(current);
+      if (next.has(commentId)) next.delete(commentId);
+      else next.add(commentId);
+      return next;
+    });
+    if (sort === "old") requestAnimationFrame(() => {
+      const box = scrollBox.current;
+      if (box && !positioning.current) updateLatestPosition(box);
+    });
+  }
   function captureScrollAnchor(){
     const box=scrollBox.current;
     if(!box||positioning.current||scrollActivity.current.active(performance.now()))return;
@@ -203,8 +305,12 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
   }
   function recordScroll(){
     const box=scrollBox.current;if(!box||positioning.current)return;
+    const writtenBottom = programmaticBottom.current;
+    programmaticBottom.current = null;
+    // An automatic jump may emit its scroll event after the composer or message list has resized.
+    if (sort === "old" && writtenBottom !== null && Math.abs(box.scrollTop - writtenBottom) < 1) return;
     scrollActivity.current.scroll(performance.now());
-    followLatest.current=sort==="old"?box.scrollHeight-box.scrollTop-box.clientHeight<96:sort==="new"&&box.scrollTop<96;
+    updateLatestPosition(box);
     // Do not measure every article on every animation frame. Capture once at rest.
     clearTimeout(scrollIdle.current);scrollIdle.current=setTimeout(captureScrollAnchor,220);
   }
@@ -222,14 +328,21 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
     <section className={`ih-discussion-page${!sidebarOpen ? " ih-aside-collapsed" : ""}`}>
     <header className={`ih-discussion-header ${headerStyles.header}`} inert={mobile && sidebarOpen}><div className="ih-discussion-heading"><Link className="ih-thread-back" href="/" scroll={false} aria-label="Quay lại bảng ý tưởng"><ChevronLeft size={16} aria-hidden="true"/></Link><h1 id="discussion-title">Thảo luận <span className="ih-comment-count">{comments.data?mergeComments(comments.data,outbox.items).length:(idea.data?.commentCount??0)+outbox.items.length}</span></h1></div><div className={`ih-discussion-actions ${headerStyles.actions}`}><NotificationBell/><HighlightPen active={highlights.active} disabled={!idea.data} onClick={highlights.toggle}/>{user&&<button ref={searchButton} className="ih-about-toggle" aria-label="Tìm trong phòng" aria-expanded={searchOpen&&sidebarOpen} onClick={()=>{if(searchOpen&&sidebarOpen){setSearchOpen(false);if(mobile)setSidebarOpen(false);return;}window.dispatchEvent(new CustomEvent("ideahub:surface-open",{detail:"room-search"}));setSearchOpen(true);setSidebarOpen(true);}}><Search size={17}/></button>}<div className={`ih-discussion-sort ${headerStyles.sort}`}><ArrowDownUp className="ih-sort-compact-icon" size={16} aria-hidden="true"/><span className="ih-sort-caption">Sắp xếp</span><Select label="Sắp xếp bình luận" value={sort} onChange={setSort} disabled={!idea.data} options={[{ value: "old", label: "Cũ nhất" }, { value: "new", label: "Mới nhất" }, { value: "discussed", label: "Bàn luận nhiều nhất" }]}/></div>{!sidebarOpen && <button ref={reveal} className="ih-about-toggle" aria-label="Mở thanh thông tin ý tưởng" aria-controls="idea-panel" aria-expanded={false} onClick={() => toggleSidebar(true)}><PanelRightOpen size={17} aria-hidden="true"/></button>}</div></header>
     <button type="button" className="ih-aside-scrim" hidden={!sidebarOpen} aria-label="Đóng thanh thông tin ý tưởng" onClick={() => toggleSidebar(false)}/>
-    <div className="ih-thread-layout"><div className="ih-thread-main" inert={mobile && sidebarOpen}>{navigationLoading&&<p className="ih-message-navigation-status" role="status">Đang mở tin nhắn…</p>}<section ref={scrollBox} className="ih-thread-comments" data-idea-id={id} data-user-id={user?.id} aria-label="Nội dung thảo luận" aria-busy={navigationLoading} onPointerDown={cancelNavigation} onWheel={cancelNavigation} onKeyDown={event=>{if(["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"].includes(event.key))cancelNavigation();}} onScroll={recordScroll}>
+    <div className="ih-thread-layout"><div className="ih-thread-main" inert={mobile && sidebarOpen}>{navigationLoading&&<p className="ih-message-navigation-status" role="status">Đang mở tin nhắn…</p>}<section ref={scrollBox} className="ih-thread-comments" data-sort={sort} tabIndex={-1} data-idea-id={id} data-user-id={user?.id} aria-label="Nội dung thảo luận" aria-busy={navigationLoading} onPointerDown={cancelNavigation} onWheel={cancelNavigation} onKeyDown={event=>{if(["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"].includes(event.key))cancelNavigation();}} onScroll={recordScroll}>
+      <div className="ih-thread-content">
       {error ? <ErrorState error={error} retry={() => { session.refetch(); idea.refetch(); }}/> : !idea.data ? <LoadingState label="Đang mở thảo luận..."/> : <>
         {navigationError&&<p className="ih-inline-error" role="alert">{navigationError}<button className="ih-reply-button" onClick={()=>void revealComment(failedTarget.current)}>Thử lại</button></p>}{mute.error&&<p className="ih-inline-error" role="alert">{mute.error.message}</p>}{pin.error&&<p className="ih-inline-error" role="alert">{pin.error.message}</p>}
         {join.error && <div className="ih-inline-error" role="alert">{join.error.message}<button className="ih-reply-button" onClick={() => join.mutate()} disabled={join.isPending}>Thử tham gia lại</button></div>}
-        {!user ? <div className="ih-thread-login"><h2>Cùng góp một góc nhìn</h2><p>Đăng nhập để tham gia cuộc thảo luận này</p><button className="ih-primary" type="button" onClick={() => requestLogin(undefined,window.location.pathname+window.location.search)}>Đăng nhập để tham gia</button></div> : comments.error && !thread.length ? <ErrorState error={comments.error} retry={() => { comments.refetch(); }}/> : comments.isPending && !thread.length ? <LoadingState label="Đang tải bình luận..."/> : !thread.length ? <p className="ih-thread-empty">Cuộc thảo luận đang chờ góc nhìn đầu tiên của bạn</p> : <CommentTree allChildren={allTree} members={members.data??[]} onEdit={editComment} onDelete={deleteComment} revise={outbox.revise} unread={unreadComments} ideaId={id} creatorId={idea.data.creator.id} userId={user.id} children={tree} expanded={expanded} toggle={commentId => {if(!expanded.has(commentId))feed.releaseBranch(commentId);setExpanded(current => { const next = new Set(current); if (next.has(commentId)) next.delete(commentId); else next.add(commentId); return next; });}} target={target} setTarget={setTarget} retry={outbox.retry} dismiss={outbox.dismiss} submit={submit} canPin={!!idea.data.joined} pinPending={pin.isPending?pin.variables?.commentId:undefined} onPin={(commentId,pinned)=>pin.mutate({commentId,pinned})} onImage={setSelectedImage}/>}
+        {!user ? <div className="ih-thread-login"><h2>Cùng góp một góc nhìn</h2><p>Đăng nhập để tham gia cuộc thảo luận này</p><button className="ih-primary" type="button" onClick={() => requestLogin(undefined,window.location.pathname+window.location.search)}>Đăng nhập để tham gia</button></div> : comments.error && !thread.length ? <ErrorState error={comments.error} retry={() => { comments.refetch(); }}/> : comments.isPending && !thread.length ? <LoadingState label="Đang tải bình luận..."/> : !thread.length ? <p className="ih-thread-empty">Cuộc thảo luận đang chờ góc nhìn đầu tiên của bạn</p> : <CommentTree allChildren={allTree} members={members.data??[]} onEdit={editComment} onDelete={deleteComment} revise={outbox.revise} unread={unreadComments} ideaId={id} creatorId={idea.data.creator.id} userId={user.id} children={tree} expanded={expanded} toggle={toggleReplies} target={target} setTarget={setTarget} retry={outbox.retry} dismiss={outbox.dismiss} submit={submit} canPin={!!idea.data.joined} pinPending={pin.isPending?pin.variables?.commentId:undefined} onPin={(commentId,pinned)=>pin.mutate({commentId,pinned})} onImage={setSelectedImage}/>}
       </>}
+      </div>
       <p className="ih-sr" role="status" aria-live="polite">{status}</p>
-    </section>{feed.queued.length>0&&<button className="ih-new-messages" onClick={()=>{const first=feed.release();if(first)revealComment(first);}}>{sort==="old"&&<ArrowDown size={14}/>}<span>{feed.queued.length} tin mới</span></button>}{idea.data && user && <CommentEditor draftKey={`comment:${id}`} label="Thêm góc nhìn của bạn" members={members.data??[]} pending={false} onSubmit={(text,files,mentions)=>submit(text,null,files,mentions)}/>}</div>
+    </section>
+    {feed.queued.length > 0 ? <button type="button" className="ih-new-messages" onClick={showNewMessages}>
+      {sort === "old" && <ArrowDown size={14} aria-hidden="true"/>}<span>{feed.queued.length} tin mới</span>
+    </button> : awayFromLatest && hasMessages && <button type="button" className="ih-new-messages" onClick={() => jumpToLatest(true)}>
+      <ArrowDown size={14} aria-hidden="true"/>Về tin mới nhất
+    </button>}{idea.data && user && <CommentEditor draftKey={`comment:${id}`} label="Thêm góc nhìn của bạn" members={members.data??[]} pending={false} onSubmit={(text,files,mentions)=>submit(text,null,files,mentions)}/>}</div>
     <aside ref={panel} hidden={!sidebarOpen} className="ih-thread-aside" id="idea-panel" role={mobile && sidebarOpen ? "dialog" : undefined} aria-modal={mobile && sidebarOpen ? true : undefined} aria-label={searchOpen?"Tìm trong phòng":"Thông tin ý tưởng"}>{searchOpen?<RoomSearch ideaId={id} members={members.data??[]} onReveal={revealComment} onClose={()=>{setSearchOpen(false);if(mobile)setSidebarOpen(false);searchButton.current?.focus();}}/>:<><div className="ih-about-top"><span className="ih-about-label">VỀ Ý TƯỞNG NÀY</span><div className="ih-about-actions"><HighlightPen className="ih-aside-highlight-pen" active={highlights.active} disabled={!idea.data} onClick={highlights.toggle}/><button ref={close} className="ih-about-close" aria-label="Thu gọn thông tin ý tưởng" aria-controls="idea-panel" aria-expanded={true} onClick={() => toggleSidebar(false)}><X size={15} aria-hidden="true"/></button></div></div>{idea.data ? <><HighlightableText as="h2" id="idea-title" source="title" text={idea.data.title}/><HighlightableText className="ih-thread-description" source="description" text={idea.data.description}/><IdeaStatusControl idea={idea.data}/>{user&&idea.data.joined&&<button className="ih-room-mute" disabled={mute.isPending||!settings.data} onClick={()=>mute.mutate(!settings.data?.muted)}>{settings.data?.muted?<BellOff size={14}/>:<Bell size={14}/>}<span>{settings.data?.muted?"Bật thông báo phòng":"Tắt popup và push của phòng"}</span></button>}<div className="ih-about-divider"/><div className="ih-about-label">NGƯỜI KHỞI XƯỚNG</div><div className="ih-post-byline"><Avatar person={idea.data.creator}/><div><span className="ih-thread-owner">{idea.data.creator.name}</span><time dateTime={idea.data.createdAt}>Tạo {relativeTime(idea.data.createdAt)}</time></div></div><div className="ih-about-divider"/><div className="ih-about-members"><strong>{idea.data.memberCount}</strong><span>người tham gia</span></div><div className="ih-about-divider"/><div className="ih-about-label">TAGS</div><div className="ih-about-tags">{idea.data.tags.map(tag => <span key={tag} className="ih-tag">{tag}</span>)}</div><div className="ih-about-divider"/><SharedFiles comments={comments.data??[]} onReveal={revealComment} onImage={setSelectedImage}/><div className="ih-about-divider"/><RecapFiles key={`${id}:${user?.id ?? "guest"}`} ideaId={id} onReveal={revealComment}/>{user?.id===idea.data.creator.id&&<DeleteIdea idea={idea.data}/>}<span className="ih-thread-side-brand">ideahub.</span></>: <p className="ih-thread-empty">{error ? "Thông tin chưa có sẵn" : "Đang tải thông tin..."}</p>}</>}</aside>
     </div>
   </section>{selectedImage&&<AttachmentViewer attachment={selectedImage} onClose={()=>setSelectedImage(null)}/>}

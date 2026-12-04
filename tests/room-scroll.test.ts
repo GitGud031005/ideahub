@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { RoomScrollActivity, restoreRoomScroll } from "../src/lib/room-scroll";
+import { latestEdgeDistance, RoomScrollActivity, restoreRoomScroll } from "../src/lib/room-scroll";
 
 function pane(initial=400) {
   let offset=initial;const writes:number[]=[];
@@ -31,4 +31,16 @@ test("oldest sorting follows new content only at rest, without repeated writes a
   const {box,writes}=pane();restoreRoomScroll(box,true,true);assert.deepEqual(writes,[]);
   restoreRoomScroll(box,false,true);restoreRoomScroll(box,false,true);
   assert.deepEqual(writes,[1400]);
+});
+test("the chronological chat follows the bottom, while newest-first follows the top", () => {
+  const { box } = pane();
+  assert.equal(latestEdgeDistance(box, "old"), 1000);
+  assert.equal(latestEdgeDistance(box, "new"), 400);
+  assert.equal(latestEdgeDistance(box, "discussed"), Infinity);
+  restoreRoomScroll(box, false, true);
+  assert.equal(latestEdgeDistance(box, "old"), 0);
+  box.scrollHeight += 180;
+  assert.equal(latestEdgeDistance(box, "old"), 180);
+  restoreRoomScroll(box, false, true);
+  assert.equal(box.scrollTop, 1580);
 });

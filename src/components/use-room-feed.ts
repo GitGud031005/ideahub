@@ -13,5 +13,6 @@ export function useRoomFeed(data:Comment[]|undefined,userId:string|undefined,fol
   },[data,userId,following,expanded]);
   function release(snapshot?:Comment[]){const next=state.queued[0];setState(current=>({items:snapshot??current.items,queued:[]}));return next?.id;}
   function releaseBranch(parentId:string){setState(current=>({...current,queued:current.queued.filter(c=>c.parentId!==parentId)}));}
-  return {...state,release,releaseBranch};
+  function releaseRoots(){setState(current=>current.queued.some(c=>!c.parentId)?{...current,queued:current.queued.filter(c=>c.parentId)}:current);}
+  return {...state,release,releaseBranch,releaseRoots};
 }
