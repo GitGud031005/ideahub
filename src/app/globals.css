@@ -350,9 +350,13 @@ textarea.ih-field{min-height:116px;resize:none;overflow-y:auto;scrollbar-width:t
 /* One ring for new; a transparent dashed ring for archived. */
 .ih-status-icon>span.ih-status-exclamation{display:block;padding:0;border:0;background:none;color:inherit;font-size:13px;font-weight:600;line-height:1}
 #ih-app .ih-status-icon.ih-status-archived{border:1px solid transparent;background:transparent}
-/* Keep both sides of the metadata row at the smaller existing gap. */
 .ih-idea>.ih-tags-wrap{margin-top:auto}
 .ih-idea>.ih-card-meta{margin-block:16px}
+.ih-card-creator{display:flex;align-items:center;gap:8px;min-width:0}
+.ih-card-creator>.ih-avatar{width:28px;height:28px}
+.ih-card-byline{display:grid;gap:3px;min-width:0;line-height:1.4}
+.ih-card-creator-name{color:#45453d;font-size:11px;font-weight:600;overflow-wrap:anywhere}
+.ih-card-members{text-align:right;flex-shrink:0}
 .ih-idea>.ih-join{margin-top:0}
 
 /* Keep glyph geometry identical inside filters, cards and picker controls. */
