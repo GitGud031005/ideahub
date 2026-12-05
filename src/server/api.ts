@@ -23,7 +23,7 @@ import { HIGHLIGHT_SOURCE } from "@/lib/idea-highlights";
 import { COMMENT_REQUEST_BYTES } from "@/lib/comment-content";
 
 const highlightChangeSchema = z.object({
-  action: z.enum(["add", "remove"]),
+  action: z.enum(["add", "remove", "import"]),
   ranges: z.array(z.object({
     source: z.string().regex(HIGHLIGHT_SOURCE),
     start: z.number().int().min(0).max(256_000),

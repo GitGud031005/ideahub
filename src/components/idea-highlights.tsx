@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { ExternalLink, Highlighter, Trash2 } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api-client";
+import { importLegacyHighlights, legacyHighlightKey } from "@/lib/legacy-highlights";
 import type { HighlightChange, HighlightRange, IdeaHighlights } from "@/lib/idea-highlights";
 import { useFloatingPanel } from "./use-floating-panel";
 import { useSurface } from "./use-surface";
@@ -71,6 +72,53 @@ export function useIdeaHighlights(root: RefObject<HTMLElement | null>, ideaId: s
     setNotice("");
     setError("");
   }, [ideaId, userId]);
+
+  useEffect(() => {
+    if (!canEdit || !userId) return;
+    const controller = new AbortController();
+    let running = false;
+    async function migrate() {
+      if (running || !userId || controller.signal.aborted) return;
+      let storage: Storage;
+      try { storage = window.localStorage; } catch { return; }
+      running = true;
+      try {
+        const migrated = await importLegacyHighlights(storage, ideaId, userId, async ranges => {
+          await api(path, {
+            method: "POST", body: JSON.stringify({ action: "import", ranges }),
+            signal: controller.signal,
+          });
+        }, controller.signal);
+        if (migrated && !controller.signal.aborted) {
+          await client.invalidateQueries({ queryKey: ["idea-highlights", ideaId, userId] });
+          if (controller.signal.aborted) return;
+          setError("");
+          setNotice("Đã chuyển highlight cũ sang dùng chung.");
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        void client.invalidateQueries({ queryKey: ["idea-highlights", ideaId, userId] });
+        setError(error instanceof Error ? error.message : "Chưa chuyển được highlight cũ. Hãy thử mở lại block.");
+      } finally {
+        running = false;
+      }
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.newValue && (event.key === legacyHighlightKey(userId, ideaId) || event.key === legacyHighlightKey(null, ideaId))) {
+        void migrate();
+      }
+    };
+    void migrate();
+    window.addEventListener("online", migrate);
+    window.addEventListener("focus", migrate);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      controller.abort();
+      window.removeEventListener("online", migrate);
+      window.removeEventListener("focus", migrate);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [canEdit, client, ideaId, path, userId]);
 
   const update = useCallback(async (change: HighlightChange, message: string) => {
     setError("");

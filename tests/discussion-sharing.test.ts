@@ -124,7 +124,10 @@ for (const mode of ["memory", "postgres"] as const) test(mode + ": highlights ar
   const db = mode === "postgres" ? await embeddedPool() : null;
   const repo = db ? new PostgresIdeaRepository(db.pool) : new StateIdeaRepository(new MemoryStore());
   const viewer = db ? new PostgresIdeaRepository(db.pool) : repo;
-  if (db) await db.pool.query("ALTER TABLE public.ideas DROP COLUMN highlights");
+  if (db) {
+    await db.pool.query("ALTER TABLE public.ideas DROP COLUMN highlights");
+    await db.pool.query("DROP TABLE ideahub_private.highlight_imports");
+  }
   const auth = new AuthService(new MemoryAuthStore());
   try {
     const { user: first } = await auth.google({ subject: "marker-first", name: "An", avatarUrl: null });
@@ -170,6 +173,16 @@ for (const mode of ["memory", "postgres"] as const) test(mode + ": highlights ar
       assert.deepEqual(await (await call(secondToken)).json(), { [source]: [{ start: 0, end: 3 }, { start: 4, end: 7 }] });
       assert.equal((await call(secondToken, { ...add, action: "remove" })).status, 200);
       assert.deepEqual(await (await call(firstToken)).json(), { [source]: [{ start: 4, end: 7 }] });
+      const oldMark = { action: "import", ranges: [
+        { source: "title", start: 0, end: 3 },
+        { source, start: 40, end: 45 },
+      ] };
+      assert.equal((await call(firstToken, oldMark)).status, 200);
+      assert.deepEqual((await viewer.listHighlights(room.id)).title, [{ start: 0, end: 3 }]);
+      assert.equal((await call(secondToken, { action: "remove", ranges: [oldMark.ranges[0]] })).status, 200);
+      // Retrying a batch after a lost acknowledgement, even with a different batch shape, cannot restore the deleted mark.
+      assert.equal((await call(firstToken, { ...oldMark, ranges: [oldMark.ranges[0]] })).status, 200);
+      assert.equal((await viewer.listHighlights(room.id)).title, undefined);
       const edited = await repo.editComment(room.id, msg.id, first, { text: "Nội dung mới", mentions: [], revision: 0 });
       assert.equal((await call(firstToken, add)).status, 409);
       assert.deepEqual(await viewer.listHighlights(room.id), {});

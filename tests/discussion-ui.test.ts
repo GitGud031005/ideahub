@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { buildCommentForest } from "../src/lib/format";
 import { avatarCrop } from "../src/lib/avatar-crop";
 import { visibleComments } from "../src/lib/visible-comments";
+import { importLegacyHighlights, legacyHighlightKey } from "../src/lib/legacy-highlights";
 import { addHighlight } from "../src/lib/idea-highlights";
 import { mergeComments, type PendingComment } from "../src/lib/comment-outbox";
 import type { Comment } from "../src/lib/domain";
@@ -11,6 +12,27 @@ test("highlight ranges merge overlaps and keep adjacent marks independent", () =
   const ranges = [{ start: 4, end: 8 }, { start: 10, end: 16 }];
   assert.deepEqual(addHighlight(ranges, { start: 6, end: 12 }), [{ start: 4, end: 16 }]);
   assert.deepEqual(addHighlight(ranges, { start: 0, end: 4 }), [{ start: 0, end: 4 }, ...ranges]);
+});
+
+test("legacy import reads only the current account and guest keys, preserving data until acknowledgement", async () => {
+  const own = legacyHighlightKey("my-user", "my-idea");
+  const guest = legacyHighlightKey(null, "my-idea");
+  const other = legacyHighlightKey("other-user", "my-idea");
+  const values = new Map([
+    [own, '{"title":[{"start":0,"end":5},{"start":-1,"end":3}]}'],
+    [guest, '{"description":[{"start":2,"end":5}]}'],
+    [other, '{"title":[{"start":1,"end":3}]}'],
+  ]);
+  const storage = { getItem: (key: string) => values.get(key) ?? null, removeItem: (key: string) => { values.delete(key); } };
+  const signal = new AbortController().signal;
+  await assert.rejects(importLegacyHighlights(storage, "my-idea", "my-user", async () => { throw Error("offline"); }, signal), /offline/);
+  assert.equal(values.size, 3);
+  const imported: string[] = [];
+  assert.equal(await importLegacyHighlights(storage, "my-idea", "my-user", async ranges => {
+    imported.push(...ranges.map(range => range.source + ":" + range.start));
+  }, signal), true);
+  assert.deepEqual(imported, ["title:0", "description:2"]);
+  assert.deepEqual([...values.keys()], [other]);
 });
 
 test("highlights span plain text, mentions and links without changing text offsets", async () => {

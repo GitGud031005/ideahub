@@ -10,8 +10,8 @@ import { readIdeaCursor, writeIdeaCursor } from "./idea-pagination";
 import type { Attachment } from "@/lib/domain";
 import type { StoredAttachment } from "./attachment-record";
 import { commentHighlightSource, splitHighlightSource, type HighlightChange, type IdeaHighlights } from "@/lib/idea-highlights";
-import { changeHighlights, highlightedText } from "./highlight-changes";
-import { ensureHighlightSchema } from "./highlight-schema";
+import { changeHighlights, highlightedText, highlightImportDigests } from "./highlight-changes";
+import { ensureHighlightImportSchema, ensureHighlightSchema } from "./highlight-schema";
 import { fitCommentPage } from "./comment-page";
 
 export interface DatabaseExecutor {
@@ -77,9 +77,16 @@ async function requireIdea(db: Executor, id: string) {
 export class PostgresIdeaRepository implements IdeaRepository {
   constructor(private pool: DatabasePool) {}
   private highlightSchema?: Promise<void>;
+  private highlightImportSchema?: Promise<void>;
   private prepareHighlights() {
     return this.highlightSchema ??= ensureHighlightSchema(this.pool).catch(error => {
       this.highlightSchema = undefined;
+      throw error;
+    });
+  }
+  private prepareHighlightImports() {
+    return this.highlightImportSchema ??= ensureHighlightImportSchema(this.pool).catch(error => {
+      this.highlightImportSchema = undefined;
       throw error;
     });
   }
@@ -91,6 +98,7 @@ export class PostgresIdeaRepository implements IdeaRepository {
   }
   async updateHighlights(id: string, userId: string, input: HighlightChange) {
     await this.prepareHighlights();
+    if (input.action === "import") await this.prepareHighlightImports();
     return this.transaction(async db => {
       const { rows: [idea] } = await db.query<{ title: string; description: string; highlights: IdeaHighlights }>(
         "SELECT title, description, highlights FROM public.ideas WHERE id=$1 FOR UPDATE", [id]);
@@ -98,7 +106,15 @@ export class PostgresIdeaRepository implements IdeaRepository {
       if (!(await db.query("SELECT 1 FROM public.memberships WHERE idea_id=$1 AND user_id=$2", [id, userId])).rowCount) {
         throw new AppError(403, "NOT_JOINED", "Tham gia ý tưởng để chỉnh highlight");
       }
-      const ids = input.action === "add" ? [...new Set(input.ranges.flatMap(range => {
+      if (input.action === "import") {
+        const byDigest = highlightImportDigests(userId, input.ranges);
+        const { rows } = await db.query<{ range_digest: string }>(
+          "INSERT INTO ideahub_private.highlight_imports (idea_id,user_id,range_digest) SELECT $1,$2,value FROM unnest($3::text[]) AS value ON CONFLICT DO NOTHING RETURNING range_digest",
+          [id, userId, [...byDigest.keys()]]);
+        if (!rows.length) return;
+        input = { ...input, ranges: rows.map(row => byDigest.get(row.range_digest)!) };
+      }
+      const ids = input.action !== "remove" ? [...new Set(input.ranges.flatMap(range => {
         const key = splitHighlightSource(range.source);
         return key ? [key.id] : [];
       }))] : [];

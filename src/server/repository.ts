@@ -8,7 +8,7 @@ import type { DataState, IdeaRecord, StateStore } from "./state";
 import { readIdeaCursor, writeIdeaCursor } from "./idea-pagination";
 import { publicAttachment, type StoredAttachment } from "./attachment-record";
 import { commentHighlightSource, type HighlightChange, type IdeaHighlights } from "@/lib/idea-highlights";
-import { changeHighlights, highlightedText } from "./highlight-changes";
+import { changeHighlights, highlightedText, highlightImportDigests } from "./highlight-changes";
 import { fitCommentPage } from "./comment-page";
 
 /** Shared storage contract implemented by state and PostgreSQL repositories. */
@@ -49,7 +49,7 @@ export interface IdeaRepository {
   pinComment(ideaId:string,commentId:string,userId:string,pinned:boolean):Promise<void>;
 }
 function present(idea: IdeaRecord, state: DataState, userId: string): Idea {
-  const { members, memberJoinedAt: _joinedAt, memberReadCursor:_read, discussionVersion:_version, memberReadComments:_receipts, memberArchived:_archived, status:_legacy, statusUpdatedBy:_by, statusUpdatedAt:_at, highlights: _highlights, ...record } = idea;
+  const { members, memberJoinedAt: _joinedAt, memberReadCursor:_read, discussionVersion:_version, memberReadComments:_receipts, memberArchived:_archived, status:_legacy, statusUpdatedBy:_by, statusUpdatedAt:_at, highlights: _highlights, importedHighlightDigests: _imports, ...record } = idea;
   const comments=state.comments.filter(c=>c.ideaId===idea.id&&!c.deletedAt);
   const lastCommentAt=comments.reduce<string|null>((last,c)=>!last||Date.parse(c.createdAt)>Date.parse(last)?c.createdAt:last,null);
   return { ...record, lastCommentAt, status: idea.status === "archived" ? "archived" : "potential", isNew: idea.status !== "archived" && !members.includes(userId), memberCount: members.length, commentCount: comments.length, joined: members.includes(userId), mine: idea.creator.id === userId, notificationsMuted: members.includes(userId) && (state.mutedRooms?.[userId]?.includes(idea.id) ?? false) };
@@ -69,6 +69,13 @@ export class StateIdeaRepository implements IdeaRepository {
       if (!idea) throw notFound();
       if (!idea.members.includes(userId)) throw new AppError(403, "NOT_JOINED", "Tham gia ý tưởng để chỉnh highlight");
       const lookup = new Map(state.comments.filter(c => c.ideaId === id).map(c => [c.id, c]));
+      if (input.action === "import") {
+        const prior = new Set(idea.importedHighlightDigests);
+        const fresh = [...highlightImportDigests(userId, input.ranges)].filter(([digest]) => !prior.has(digest));
+        if (!fresh.length) return;
+        idea.importedHighlightDigests = [...prior, ...fresh.map(([digest]) => digest)];
+        input = { ...input, ranges: fresh.map(([, range]) => range) };
+      }
       const current = idea.highlights ?? {};
       const next = changeHighlights(current, input, key => highlightedText(idea, key, id => lookup.get(id)));
       if (next === current) return;

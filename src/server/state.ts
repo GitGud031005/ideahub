@@ -9,6 +9,7 @@ export interface IdeaRecord {
   memberReadComments?: Record<string, string[]>;
   discussionVersion?:number;
   highlights?: IdeaHighlights;
+  importedHighlightDigests?: string[];
   status?: IdeaStatus; // Shared classification; legacy new maps to potential.
   statusUpdatedBy?: string;
   statusUpdatedAt?: string;

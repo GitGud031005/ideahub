@@ -6,7 +6,7 @@ export interface TextHighlight {
 export type IdeaHighlights = Record<string, TextHighlight[]>;
 export interface HighlightRange extends TextHighlight { source: string }
 export interface HighlightChange {
-  action: "add" | "remove";
+  action: "add" | "remove" | "import";
   ranges: HighlightRange[];
 }
 export const HIGHLIGHT_SOURCE = /^(?:title|description|comment:[a-zA-Z0-9_-]{1,100}:[0-9]{1,10})$/;
