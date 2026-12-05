@@ -64,6 +64,18 @@ function renderComment(text: string, mentions: Mention[], ranges: RenderedHighli
   };
   if (!tables.length) return renderRange(0, text.length);
 
+  function renderProse(start: number, end: number) {
+    const prose = text.slice(start, end);
+    const leadingBreaks = start > 0 ? prose.match(/^(?:[^\S\r\n]*[\r\n])+/)?.[0] ?? "" : "";
+    const trailingBreaks = end < text.length ? prose.slice(leadingBreaks.length).match(/[\r\n]\s*$/)?.[0] ?? "" : "";
+    // The table supplies the visual break. Keep the original separators for highlight offsets.
+    return <>
+      {leadingBreaks && <span hidden>{leadingBreaks}</span>}
+      {renderRange(start + leadingBreaks.length, end - trailingBreaks.length)}
+      {trailingBreaks && <span hidden>{trailingBreaks}</span>}
+    </>;
+  }
+
   function renderRow(row: (typeof tables)[number]["rows"][number], header: boolean) {
     const Cell = header ? "th" : "td";
     return <tr key={row.start}>{row.cells.map((cell, index) => {
@@ -80,7 +92,7 @@ function renderComment(text: string, mentions: Mention[], ranges: RenderedHighli
     const previous = offset;
     offset = table.end;
     return <Fragment key={table.start}>
-      {renderRange(previous, table.start)}
+      {renderProse(previous, table.start)}
       <div className="ih-comment-table-scroll" tabIndex={0} role="region" aria-label="Bảng trong tin nhắn">
         <table className="ih-comment-table">
           <thead>{renderRow(table.rows[0], true)}</thead>
@@ -89,7 +101,7 @@ function renderComment(text: string, mentions: Mention[], ranges: RenderedHighli
       </div>
     </Fragment>;
   });
-  return <>{sections}{renderRange(offset, text.length)}</>;
+  return <>{sections}{renderProse(offset, text.length)}</>;
 }
 
 export function HighlightableText({ as: Tag = "p", id, className, source, text, comment, mentions = noMentions }: {

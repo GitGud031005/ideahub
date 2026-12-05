@@ -58,9 +58,9 @@ test("pasted TSV renders between prose sections with headers, mentions, links an
   const { HighlightableText } = await import("../src/components/comment-text");
   const { HighlightRanges } = await import("../src/components/idea-highlights");
   const header = "Bảng\tMột dòng đại diện cho\tCác trường và ý nghĩa";
-  const text = "2. Đọc 20 bảng\r\nA. Chi nhánh\r\n" + header +
+  const text = "2. Đọc 20 bảng\r\nA. Chi nhánh\r\n\r\n" + header +
     "\r\nbranch\tMột chi nhánh\t@An kiểm tra https://example.com\r\nloan_ref\tMột khoản vay\tMã khoản vay\r\n" +
-    "B. Đối soát\r\n" + header + "\r\nfield\tMột phần ruộng";
+    "\r\n \r\nB. Đối soát\r\n" + header + "\r\nfield\tMột phần ruộng";
   const start = text.indexOf("\tMột chi nhánh");
   const end = text.indexOf(" chi nhánh", start);
   const mention = text.indexOf("@An");
@@ -73,6 +73,8 @@ test("pasted TSV renders between prose sections with headers, mentions, links an
   assert.equal((html.match(/<th\b/g) ?? []).length, 6);
   assert.equal((html.match(/<td\b/g) ?? []).length, 9);
   assert.equal(html.replace(/<[^>]+>/g, ""), text);
+  assert.match(html, /2\. Đọc 20 bảng\r\nA\. Chi nhánh<\/span><span hidden="">\r\n\r\n<\/span><div class="ih-comment-table-scroll"/);
+  assert.match(html, /<\/table><\/div><span hidden="">\r\n \r\n<\/span><span>B\. Đối soát<\/span><span hidden="">\r\n<\/span>/);
   assert.match(html, /<mark[^>]*tabindex="0"[^>]*>Một<\/mark>/);
   assert.match(html, /<strong[^>]*data-user-id="an"[^>]*>@An<\/strong>/);
   assert.match(html, /href="https:\/\/example\.com\/"/);
