@@ -11,6 +11,7 @@ export function useLiveComments(ideaId: string, userId: string | undefined, enab
     if (!enabled || !userId) return;
     let disposed = false, refreshing = false, changedAgain = false;
     const key = ["comments", ideaId, userId];
+    const highlights = ["idea-highlights", ideaId, userId];
     async function refresh() {
       changedAgain = true;
       if (refreshing) return;
@@ -18,9 +19,10 @@ export function useLiveComments(ideaId: string, userId: string | undefined, enab
       do {
         changedAgain = false;
         // Finish any older snapshot, then refresh once more so an event during a fetch is not lost.
-        const fetching = client.isFetching({ queryKey: key }) > 0;
+        const fetching = client.isFetching({ queryKey: key }) + client.isFetching({ queryKey: highlights }) > 0;
         await Promise.allSettled([
           client.invalidateQueries({ queryKey: key }, { cancelRefetch: false }),
+          client.invalidateQueries({ queryKey: highlights }, { cancelRefetch: false }),
           client.invalidateQueries({ queryKey: ["unread-comments", ideaId, userId] }, { cancelRefetch: false }),
           client.invalidateQueries({ queryKey: ["idea", ideaId] }, { cancelRefetch: false }),
           client.invalidateQueries({ queryKey: ["notifications",userId] }, { cancelRefetch: false }),

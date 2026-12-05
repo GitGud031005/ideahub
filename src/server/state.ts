@@ -1,4 +1,5 @@
 import type { Author, Category, Comment, IdeaStatus } from "@/lib/domain";
+import type { IdeaHighlights } from "@/lib/idea-highlights";
 import type { StoredAttachment } from "./attachment-record";
 export interface IdeaRecord {
   id: string; title: string; description: string; category: Category; tags: string[];
@@ -7,6 +8,7 @@ export interface IdeaRecord {
   memberReadCursor?: Record<string, string>; // Historical baseline; never advance when opening a branch.
   memberReadComments?: Record<string, string[]>;
   discussionVersion?:number;
+  highlights?: IdeaHighlights;
   status?: IdeaStatus; // Shared classification; legacy new maps to potential.
   statusUpdatedBy?: string;
   statusUpdatedAt?: string;

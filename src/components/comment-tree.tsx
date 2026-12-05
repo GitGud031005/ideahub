@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { commentHighlightSource } from "@/lib/idea-highlights";
 import { branchCommentCounts } from "@/lib/comment-unread";
 import { ChevronDown, Pin, PinOff, Pencil, RefreshCw, AlertCircle, Copy, X } from "lucide-react";
 import type { Author, Comment, Mention, Attachment } from "@/lib/domain";
@@ -36,9 +37,8 @@ export function CommentTree(props: Props) {
           <Avatar person={comment.author} className="ih-comment-avatar"/>
           <div className="ih-comment-meta"><span className="ih-comment-name">{comment.author.name}</span>{comment.author.id === props.creatorId && <span className="ih-author-badge">Tác giả</span>}<span aria-hidden="true">·</span><time dateTime={comment.createdAt}>{comment.delivery==="sending"?"Đang gửi...":comment.delivery==="failed"?"Gửi thất bại":relativeTime(comment.createdAt)}</time>{comment.editedAt&&<span className="ih-edited" title={new Date(comment.editedAt).toLocaleString("vi-VN")}>đã chỉnh sửa</span>}</div>
           {comment.pinnedAt&&<span className="ih-message-pinned"><Pin size={11}/>Đã ghim</span>}
-          {comment.deletedAt && <p className="ih-comment-text" data-deleted>Tin nhắn đã xóa</p>}
           {!comment.deletedAt && editing !== comment.id && !!comment.text && <HighlightableText comment text={comment.text} mentions={comment.mentions}
-            source={comment.delivery ? undefined : `comment:${comment.id}:${comment.revision ?? 0}`}
+            source={comment.delivery ? undefined : commentHighlightSource(comment.id, comment.revision)}
             className={`ih-comment-text${comment.delivery === "sending" ? " ih-comment-sending" : ""}`}/>}
           {!comment.deletedAt&&editing===comment.id&&<CommentEditor key={`edit:${comment.id}`} draftKey={`edit:${props.ideaId}:${comment.id}`} label={comment.delivery?"Sửa tin chưa gửi":"Chỉnh sửa bình luận"} reply editing initialText={comment.text} initialMentions={comment.mentions} members={props.members} pending={edit.isPending} error={edit.error?.message} onCancel={()=>finishEdit(comment.id)} onSubmit={(text,_files,mentions=[])=>{if(comment.delivery){props.revise?.(comment.id,text,mentions);finishEdit(comment.id);}else void save(comment,text,mentions);}}/>}
           <AttachmentList items={comment.attachments??[]} onImage={a=>props.onImage?.(a)}/>
@@ -58,7 +58,7 @@ export function CommentTree(props: Props) {
       if (removed && props.target === id) props.setTarget(null);
       requestAnimationFrame(() => {
         const article = document.getElementById(`comment-${id}`);
-        (removed ? article : article?.querySelector<HTMLButtonElement>(".ih-comment-menu>button"))?.focus({ preventScroll: true });
+        (removed ? (article ?? document.querySelector<HTMLElement>(".ih-thread-comments")) : article?.querySelector<HTMLButtonElement>(".ih-comment-menu>button"))?.focus({ preventScroll: true });
       });
     }} />, document.body)}</>;
 }

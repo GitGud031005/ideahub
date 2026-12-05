@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildCommentForest } from "../src/lib/format";
 import { avatarCrop } from "../src/lib/avatar-crop";
-import { addHighlight, parseHighlights } from "../src/lib/idea-highlights";
+import { visibleComments } from "../src/lib/visible-comments";
+import { addHighlight } from "../src/lib/idea-highlights";
 import { mergeComments, type PendingComment } from "../src/lib/comment-outbox";
 import type { Comment } from "../src/lib/domain";
 
-test("highlight ranges merge overlaps, keep adjacent marks independent and validate saved offsets", () => {
+test("highlight ranges merge overlaps and keep adjacent marks independent", () => {
   const ranges = [{ start: 4, end: 8 }, { start: 10, end: 16 }];
   assert.deepEqual(addHighlight(ranges, { start: 6, end: 12 }), [{ start: 4, end: 16 }]);
   assert.deepEqual(addHighlight(ranges, { start: 0, end: 4 }), [{ start: 0, end: 4 }, ...ranges]);
-  assert.deepEqual(parseHighlights(JSON.stringify({ description: ranges, invalid: [{ start: -1, end: 2 }] })), { description: ranges });
 });
 
 test("highlights span plain text, mentions and links without changing text offsets", async () => {
@@ -27,6 +27,23 @@ test("highlights span plain text, mentions and links without changing text offse
   assert.equal((html.match(/tabindex="0"/g) ?? []).length, 2);
   assert.match(html, /class="ih-mention"[^>]*><mark[^>]*>@An<\/mark>/);
   assert.match(html, /data-highlight-href="https:\/\/example\.com\/"/);
+});
+
+test("deleted comments disappear while replies move to the nearest visible ancestor", () => {
+  const createdAt = "2026-12-05";
+  const comments = [
+    { id: "root", parentId: null, createdAt },
+    { id: "deleted", parentId: "root", deletedAt: createdAt, createdAt },
+    { id: "deleted-child", parentId: "deleted", deletedAt: createdAt, createdAt },
+    { id: "reply", parentId: "deleted-child", createdAt },
+    { id: "deleted-root", parentId: null, deletedAt: createdAt, createdAt },
+    { id: "promoted", parentId: "deleted-root", createdAt },
+  ];
+  const tree = buildCommentForest(visibleComments(comments), "old");
+  assert.deepEqual(tree.get(null)?.map(comment => comment.id), ["promoted", "root"]);
+  assert.deepEqual(tree.get("root")?.map(comment => comment.id), ["reply"]);
+  assert.equal(tree.has("deleted"), false);
+  assert.equal(comments[3].parentId, "deleted-child");
 });
 
 test("sort applies to roots, siblings and nested siblings while preserving parents",()=>{

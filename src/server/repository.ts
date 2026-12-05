@@ -7,10 +7,14 @@ import { AppError, notFound } from "./errors";
 import type { DataState, IdeaRecord, StateStore } from "./state";
 import { readIdeaCursor, writeIdeaCursor } from "./idea-pagination";
 import { publicAttachment, type StoredAttachment } from "./attachment-record";
+import { commentHighlightSource, type HighlightChange, type IdeaHighlights } from "@/lib/idea-highlights";
+import { changeHighlights, highlightedText } from "./highlight-changes";
 import { fitCommentPage } from "./comment-page";
 
 /** Shared storage contract implemented by state and PostgreSQL repositories. */
 export interface IdeaRepository {
+  listHighlights(ideaId: string): Promise<IdeaHighlights>;
+  updateHighlights(ideaId: string, userId: string, input: HighlightChange): Promise<void>;
   listMembers(ideaId:string,userId:string):Promise<Author[]>;
   searchComments(ideaId:string,userId:string,q:string,authorId:string,offset:number):Promise<CommentsPage>;
   editComment(ideaId:string,commentId:string,user:Author,input:EditCommentInput):Promise<Comment>;
@@ -45,18 +49,38 @@ export interface IdeaRepository {
   pinComment(ideaId:string,commentId:string,userId:string,pinned:boolean):Promise<void>;
 }
 function present(idea: IdeaRecord, state: DataState, userId: string): Idea {
-  const { members, memberJoinedAt: _joinedAt, memberReadCursor:_read, discussionVersion:_version, memberReadComments:_receipts, memberArchived:_archived, status:_legacy, statusUpdatedBy:_by, statusUpdatedAt:_at, ...record } = idea;
-  const comments=state.comments.filter(c=>c.ideaId===idea.id);
+  const { members, memberJoinedAt: _joinedAt, memberReadCursor:_read, discussionVersion:_version, memberReadComments:_receipts, memberArchived:_archived, status:_legacy, statusUpdatedBy:_by, statusUpdatedAt:_at, highlights: _highlights, ...record } = idea;
+  const comments=state.comments.filter(c=>c.ideaId===idea.id&&!c.deletedAt);
   const lastCommentAt=comments.reduce<string|null>((last,c)=>!last||Date.parse(c.createdAt)>Date.parse(last)?c.createdAt:last,null);
   return { ...record, lastCommentAt, status: idea.status === "archived" ? "archived" : "potential", isNew: idea.status !== "archived" && !members.includes(userId), memberCount: members.length, commentCount: comments.length, joined: members.includes(userId), mine: idea.creator.id === userId, notificationsMuted: members.includes(userId) && (state.mutedRooms?.[userId]?.includes(idea.id) ?? false) };
 }
 export class StateIdeaRepository implements IdeaRepository {
   constructor(private store: StateStore) {}
+  listHighlights(id: string) {
+    return this.store.read(state => {
+      const idea = state.ideas.find(item => item.id === id);
+      if (!idea) throw notFound();
+      return idea.highlights ?? {};
+    });
+  }
+  updateHighlights(id: string, userId: string, input: HighlightChange) {
+    return this.store.transact(state => {
+      const idea = state.ideas.find(item => item.id === id);
+      if (!idea) throw notFound();
+      if (!idea.members.includes(userId)) throw new AppError(403, "NOT_JOINED", "Tham gia ý tưởng để chỉnh highlight");
+      const lookup = new Map(state.comments.filter(c => c.ideaId === id).map(c => [c.id, c]));
+      const current = idea.highlights ?? {};
+      const next = changeHighlights(current, input, key => highlightedText(idea, key, id => lookup.get(id)));
+      if (next === current) return;
+      idea.highlights = next;
+      idea.discussionVersion = (idea.discussionVersion ?? 0) + 1;
+    });
+  }
   private members(state:DataState,id:string){const room=state.ideas.find(i=>i.id===id);if(!room)throw notFound();const people=[...(state.users??[]),...state.ideas.map(i=>i.creator),...state.comments.map(c=>c.author)];return room.members.map(id=>people.find(p=>p.id===id)??{id,name:`Thành viên ${id.slice(0,4)}`,initial:"TV"});}
   listMembers(id:string,_userId:string){return this.store.read(state=>this.members(state,id));}
   searchComments(id:string,_userId:string,q:string,authorId:string,offset:number){return this.store.read(state=>{this.members(state,id);const all=state.comments.filter(c=>c.ideaId===id&&!c.deletedAt&&(!authorId||c.author.id===authorId)&&normalize(c.text).includes(normalize(q))).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id));const items=fitCommentPage(all.slice(offset,offset+30),30);return {items,total:all.length,nextCursor:offset+items.length<all.length?String(offset+items.length):null};});}
   private notify(state:DataState,c:Comment,parent?:Comment,old:import("@/lib/domain").Mention[]|undefined=undefined){const room=state.ideas.find(i=>i.id===c.ideaId)!;for(const [userId,kind] of notificationRecipients(c,parent,old,room.members)){if(!room.members.includes(userId)||(state.notifications??[]).some(n=>n.userId===userId&&n.commentId===c.id))continue;(state.notifications??=[]).push({id:randomUUID(),userId,kind,ideaId:c.ideaId,ideaTitle:room.title,commentId:c.id,actor:c.author,excerpt:c.text.slice(0,180),createdAt:new Date().toISOString(),readAt:null,pushState:state.mutedRooms?.[userId]?.includes(c.ideaId)?"sent":"pending"});}}
-  editComment(id:string,commentId:string,user:Author,input:EditCommentInput){return this.store.transact(state=>{const c=state.comments.find(c=>c.ideaId===id&&c.id===commentId);if(!c)throw notFound();if(c.author.id!==user.id)throw new AppError(403,"NOT_AUTHOR","Bạn chỉ có thể sửa bình luận của mình");if(c.deletedAt)throw new AppError(409,"COMMENT_DELETED","Tin nhắn đã bị xóa");if((c.revision??0)!==input.revision)throw new AppError(409,"EDIT_CONFLICT","Bình luận đã thay đổi trên thiết bị khác. Sao chép bản đang sửa rồi tải lại bình luận");if(!input.text&&!c.attachments?.length)throw new AppError(422,"EMPTY_COMMENT","Nhập nội dung bình luận");const mentions=checkMentions(input.text,input.mentions,this.members(state,id)),old=c.mentions??[];if(c.text===input.text&&sameMentions(old,mentions))return c;c.text=input.text;c.mentions=mentions;c.editedAt=new Date().toISOString();c.revision=(c.revision??0)+1;const room=state.ideas.find(i=>i.id===id)!;room.discussionVersion=(room.discussionVersion??0)+1;for(const n of state.notifications??[])if(n.commentId===c.id)n.excerpt=c.text.slice(0,180);this.notify(state,c,undefined,old);return c;});}
+  editComment(id:string,commentId:string,user:Author,input:EditCommentInput){return this.store.transact(state=>{const c=state.comments.find(c=>c.ideaId===id&&c.id===commentId);if(!c)throw notFound();if(c.author.id!==user.id)throw new AppError(403,"NOT_AUTHOR","Bạn chỉ có thể sửa bình luận của mình");if(c.deletedAt)throw new AppError(409,"COMMENT_DELETED","Tin nhắn đã bị xóa");if((c.revision??0)!==input.revision)throw new AppError(409,"EDIT_CONFLICT","Bình luận đã thay đổi trên thiết bị khác. Sao chép bản đang sửa rồi tải lại bình luận");if(!input.text&&!c.attachments?.length)throw new AppError(422,"EMPTY_COMMENT","Nhập nội dung bình luận");const mentions=checkMentions(input.text,input.mentions,this.members(state,id)),old=c.mentions??[];if(c.text===input.text&&sameMentions(old,mentions))return c;const room=state.ideas.find(i=>i.id===id)!;if(room.highlights)delete room.highlights[commentHighlightSource(c.id,c.revision)];c.text=input.text;c.mentions=mentions;c.editedAt=new Date().toISOString();c.revision=(c.revision??0)+1;room.discussionVersion=(room.discussionVersion??0)+1;for(const n of state.notifications??[])if(n.commentId===c.id)n.excerpt=c.text.slice(0,180);this.notify(state,c,undefined,old);return c;});}
   deleteComment(ideaId: string, commentId: string, userId: string) {
     return this.store.transact(state => {
       const room = state.ideas.find(idea => idea.id === ideaId);
@@ -64,6 +88,7 @@ export class StateIdeaRepository implements IdeaRepository {
       if (!room || !comment) throw notFound();
       if (comment.author.id !== userId) throw new AppError(403, "NOT_AUTHOR", "Bạn chỉ có thể xóa tin nhắn của mình");
       if (comment.deletedAt) return comment;
+      if (room.highlights) delete room.highlights[commentHighlightSource(comment.id, comment.revision)];
       Object.assign(comment, {
         text: "", mentions: [], attachments: [], pinnedAt: null, editedAt: null,
         deletedAt: new Date().toISOString(), revision: (comment.revision ?? 0) + 1,
@@ -76,7 +101,7 @@ export class StateIdeaRepository implements IdeaRepository {
   }
   getCommentContext(ideaId:string,commentId:string){return this.store.read(state=>{
     const items:Comment[]=[],seen=new Set<string>();let id:string|null=commentId;
-    while(id&&!seen.has(id)){seen.add(id);const c=state.comments.find(c=>c.ideaId===ideaId&&c.id===id);if(!c)throw notFound();items.push(c);id=c.parentId;}
+    while(id&&!seen.has(id)){seen.add(id);const c=state.comments.find(c=>c.ideaId===ideaId&&c.id===id);if(!c || (id===commentId && c.deletedAt))throw notFound();items.push(c);id=c.parentId;}
     return items;
   });}
   notificationVersion(userId:string){return this.store.read(state=>{const all=(state.notifications??[]).filter(n=>n.userId===userId);return `${all.length}:${all.filter(n=>!n.readAt).length}`;});}
@@ -91,7 +116,7 @@ export class StateIdeaRepository implements IdeaRepository {
   subscriptions(userId:string){return this.store.read(state=>(state.pushSubscriptions??[]).filter(s=>s.userId===userId).map(({userId:_u,...s})=>s));}
   claimPush(){return this.store.transact(state=>{const jobs=(state.notifications??[]).filter(n=>n.pushState==="pending"&&(n.pushAfter??0)<Date.now()&&(n.attempts??0)<5).slice(0,20);for(const n of jobs){n.pushAfter=Date.now()+120000;n.attempts=(n.attempts??0)+1;}return jobs;});}
   finishPush(id:string,retry:boolean){return this.store.transact(state=>{const n=state.notifications?.find(n=>n.id===id);if(n){n.pushState=retry?"pending":"sent";n.pushAfter=Date.now()+60000;}});}
-  getActivity(id:string){return this.store.read(state=>{const idea=state.ideas.find(i=>i.id===id);if(!idea)throw notFound();return {commentCount:state.comments.filter(c=>c.ideaId===id).length,memberCount:idea.members.length,version:String(idea.discussionVersion??0)};});}
+  getActivity(id:string){return this.store.read(state=>{const idea=state.ideas.find(i=>i.id===id);if(!idea)throw notFound();return {commentCount:state.comments.filter(c=>c.ideaId===id&&!c.deletedAt).length,memberCount:idea.members.length,version:String(idea.discussionVersion??0)};});}
   saveAttachment(attachment:StoredAttachment){return this.store.transact(state=>{
     const idea=state.ideas.find(i=>i.id===attachment.ideaId);if(!idea)throw notFound();
     if(!idea.members.includes(attachment.ownerId))throw new AppError(403,"NOT_JOINED","Tham gia ý tưởng để gửi tệp");
@@ -131,7 +156,7 @@ export class StateIdeaRepository implements IdeaRepository {
       const before = (time?: string) => !time || Date.parse(time) <= Date.parse(snapshot);
       const q = normalize(query.q);
       const latest=new Map<string,string>();
-      for(const c of state.comments)if(before(c.createdAt)&&(!latest.has(c.ideaId)||Date.parse(c.createdAt)>Date.parse(latest.get(c.ideaId)!)))latest.set(c.ideaId,c.createdAt);
+      for(const c of state.comments)if(!c.deletedAt&&before(c.createdAt)&&(!latest.has(c.ideaId)||Date.parse(c.createdAt)>Date.parse(latest.get(c.ideaId)!)))latest.set(c.ideaId,c.createdAt);
       const ranked = state.ideas.filter(i => before(i.createdAt)).map(i => {
         const item = present(i, state, userId);
         const joined = i.members.includes(userId) && before(i.memberJoinedAt?.[userId]);

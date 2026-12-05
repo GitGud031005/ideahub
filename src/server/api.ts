@@ -19,7 +19,17 @@ import { CloudinaryDiscussionFiles, readDiscussionFile } from "./discussion-uplo
 import { publicAttachment } from "./attachment-record";
 import { GeminiTagSuggester, type TagSuggester } from "./gemini-tags";
 import { tagSuggestionInputSchema } from "@/lib/validation";
+import { HIGHLIGHT_SOURCE } from "@/lib/idea-highlights";
 import { COMMENT_REQUEST_BYTES } from "@/lib/comment-content";
+
+const highlightChangeSchema = z.object({
+  action: z.enum(["add", "remove"]),
+  ranges: z.array(z.object({
+    source: z.string().regex(HIGHLIGHT_SOURCE),
+    start: z.number().int().min(0).max(256_000),
+    end: z.number().int().min(1).max(256_000),
+  }).strict().refine(range => range.end > range.start)).min(1).max(100),
+}).strict();
 
 export async function handleApi(request: Request, path: string[], repository?: IdeaRepository, authentication?: AuthService, recapping?: RecapService, avatars = new CloudinaryAvatars(), files = new CloudinaryDiscussionFiles(), tagger:TagSuggester = new GeminiTagSuggester()): Promise<Response> {
   try {
@@ -114,9 +124,9 @@ export async function handleApi(request: Request, path: string[], repository?: I
       if(route==="push/unsubscribe"&&method==="POST"){const input=await readJson(request,z.object({endpoint:z.string().max(2048)}).strict());await repo.removePush(user.id,input.endpoint);return json({ok:true});}
       throw new AppError(404,"NOT_FOUND","Không tìm thấy API này");
     }
-    if (!/^ideas(?:\/[^/]+(?:\/(?:delete|join|read|status|members|search|notification-settings|attachments(?:\/[^/]+)?|comments(?:\/(?:stream|[^/]+\/(?:pin|edit|delete|context)))?|recaps(?:\/[^/]+)?))?)?$/.test(route)) throw new AppError(404, "NOT_FOUND", "Không tìm thấy API này");
+    if (!/^ideas(?:\/[^/]+(?:\/(?:delete|join|read|status|members|search|notification-settings|highlights|attachments(?:\/[^/]+)?|comments(?:\/(?:stream|[^/]+\/(?:pin|edit|delete|context)))?|recaps(?:\/[^/]+)?))?)?$/.test(route)) throw new AppError(404, "NOT_FOUND", "Không tìm thấy API này");
     const user = await auth.user(token), repo = repository ?? getRepository(), url = new URL(request.url);
-    if ((method === "POST" || path[2] === "comments" || path[2] === "recaps" || path[2]==="attachments" || path[2]==="read") && !user) throw new AppError(401, "AUTH_REQUIRED", "Đăng nhập để tham gia cùng mọi người");
+    if ((method === "POST" || path[2] === "comments" || path[2] === "recaps" || path[2] === "highlights" || path[2]==="attachments" || path[2]==="read") && !user) throw new AppError(401, "AUTH_REQUIRED", "Đăng nhập để tham gia cùng mọi người");
     const viewerId = user?.id ?? "__anonymous__";
     if (method === "POST") rateLimit(`${user!.id}:${path[2]==="read"?"read":"write"}`,path[2]==="read"?120:30);
     if (path.length === 1) {
@@ -125,6 +135,11 @@ export async function handleApi(request: Request, path: string[], repository?: I
     }
     const id = path[1];
     if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id)) throw new AppError(400, "INVALID_ID", "Mã ý tưởng không hợp lệ");
+    if (path[2] === "highlights") {
+      if (method === "GET") return json(await repo.listHighlights(id));
+      await repo.updateHighlights(id, user!.id, await readJson(request, highlightChangeSchema));
+      return json({ ok: true });
+    }
     if(path[2]==="delete"){
       if(method!=="POST")return json({error:{code:"METHOD_NOT_ALLOWED",message:"Dùng POST để xóa idea"}},405,{Allow:"POST"});
       await readJson(request,z.object({}).strict());

@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, fetchComments } from "@/lib/api-client";
 import type { Author, Mention, Attachment, Comment, CommentSort, Idea } from "@/lib/domain";
+import { visibleComments } from "@/lib/visible-comments";
 import { buildCommentForest, relativeTime } from "@/lib/format";
 import { mergeComments } from "@/lib/comment-outbox";
 import { useCommentOutbox } from "./use-comment-outbox";
@@ -33,7 +34,6 @@ import {useRoomFeed} from "./use-room-feed";
 export function Discussion({ id, requestedComment }: { id: string; requestedComment?: string }) {
   const session = useSession(), { user, requestLogin } = useAuth(), client = useQueryClient(), { sidebarOpen, setSidebarOpen } = useUi();
   const highlightRoot = useRef<HTMLElement>(null);
-  const highlights = useIdeaHighlights(highlightRoot, id, user?.id);
   const [sort, setSort] = useState<CommentSort>("old"), [target, setTarget] = useState<string | null>(null), [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [awayFromLatest, setAwayFromLatest] = useState(false);
   const reveal = useRef<HTMLButtonElement>(null), close = useRef<HTMLButtonElement>(null), panel = useRef<HTMLElement>(null), joinAttempted = useRef(false);
@@ -48,17 +48,20 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
   const programmaticBottom = useRef<number | null>(null);
   const idea = useQuery({ queryKey: ["idea", id], queryFn: ({ signal }) => api<Idea>(`/ideas/${encodeURIComponent(id)}`, { signal }), enabled: !!session.data, refetchInterval: 5000 });
   const liveInterval = useLiveComments(id, user?.id, !!idea.data);
+  const highlights = useIdeaHighlights(highlightRoot, id, user?.id, !!idea.data?.joined, liveInterval);
   const comments = useQuery({ queryKey: ["comments", id, user?.id], queryFn: ({ signal }) => fetchComments(id, signal), enabled: !!user && !!idea.data, refetchInterval: liveInterval, refetchOnWindowFocus: "always", refetchOnReconnect: "always" });
   const members=useQuery({queryKey:["room-members",id,user?.id],queryFn:({signal})=>api<Author[]>(`/ideas/${encodeURIComponent(id)}/members`,{signal}),enabled:!!user&&!!idea.data,refetchInterval:30000});
   const settings=useQuery({queryKey:["room-notification-settings",id,user?.id],queryFn:({signal})=>api<{muted:boolean}>(`/ideas/${encodeURIComponent(id)}/notification-settings`,{signal}),enabled:!!user&&!!idea.data?.joined});
   const mute=useMutation({mutationFn:(muted:boolean)=>api<{muted:boolean}>(`/ideas/${encodeURIComponent(id)}/notification-settings`,{method:"POST",body:JSON.stringify({muted})}),onSuccess:result=>{client.setQueryData(["room-notification-settings",id,user?.id],result);client.setQueryData<Idea>(["idea",id],current=>current?{...current,notificationsMuted:result.muted}:current);void client.invalidateQueries({queryKey:["ideas"]});}});
+  const visible = useMemo(() => comments.data && visibleComments(comments.data), [comments.data]);
   const knownComments=useRef(new Set<string>());
   useLayoutEffect(()=>{
-    if(!comments.data)return;
-    const previous=knownComments.current;knownComments.current=new Set(comments.data.map(c=>c.id));
-    if(previous.size)setExpanded(current=>extendOpenReplies(previous,comments.data!,current) as Set<string>);
-  },[comments.data]);
-  const feed=useRoomFeed(comments.data,user?.id,followLatest,expanded);
+    if (!visible) return;
+    const previous = knownComments.current;
+    knownComments.current = new Set(visible.map(comment => comment.id));
+    if (previous.size) setExpanded(current => extendOpenReplies(previous, visible, current) as Set<string>);
+  }, [visible]);
+  const feed = useRoomFeed(visible, user?.id, followLatest, expanded);
   async function editComment(commentId:string,text:string,mentions:Mention[],revision:number){const updated=await api<Comment>(`/ideas/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}/edit`,{method:"POST",body:JSON.stringify({text,mentions,revision})});client.setQueryData<Comment[]>(["comments",id,user?.id],current=>current?.map(c=>c.id===commentId?updated:c));void client.invalidateQueries({queryKey:["room-search",id]});void client.invalidateQueries({queryKey:["notifications"]});return updated;}
   const unreadComments=useReadComments(id,user?.id,!!idea.data?.joined,feed.items,expanded,!mobile||!sidebarOpen);
   async function deleteComment(commentId: string) {
@@ -66,7 +69,7 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
     const queryKey = ["comments", id, user?.id];
     await client.cancelQueries({ queryKey });
     client.setQueryData<Comment[]>(queryKey, current => current?.map(comment => comment.id === commentId ? updated : comment));
-    for (const key of [queryKey, ["room-search", id], ["notifications"], ["unread", user?.id], ["unread-comments", id, user?.id]]) {
+    for (const key of [queryKey, ["idea-highlights", id, user?.id], ["room-search", id], ["notifications"], ["unread", user?.id], ["unread-comments", id, user?.id]]) {
       void client.invalidateQueries({ queryKey: key });
     }
   }
@@ -102,7 +105,7 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
   const sending=outbox.items.filter(c=>c.delivery==="sending").length;
   const status=sending?`Đang gửi ${sending} bình luận`:outbox.items.some(c=>c.delivery==="failed")?"Có bình luận chưa gửi được":"";
   const thread=useMemo(()=>mergeComments(feed.items,outbox.items),[feed.items,outbox.items]);
-  const allTree=useMemo(()=>buildCommentForest(mergeComments(comments.data??[],outbox.items),sort),[comments.data,outbox.items,sort]);
+  const allTree=useMemo(()=>buildCommentForest(mergeComments(visible??[],outbox.items),sort),[visible,outbox.items,sort]);
   const tree=useMemo(()=>buildCommentForest(thread,sort),[thread,sort]);
   const previousThread=useRef<ReadonlySet<string>>(new Set());
   useLayoutEffect(() => { followLatest.current = true; }, [id]);
@@ -202,8 +205,10 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
         client.setQueryData(["comments",id,user?.id],snapshot);
       }
       if(sequence!==navigationSequence.current)return;
-      feed.release(snapshot);
-      setExpanded(current=>{const next=new Set(current),seen=new Set<string>(),byId=new Map(snapshot.map(c=>[c.id,c]));next.add(commentId);let parent=byId.get(commentId)?.parentId;
+      const shown = visibleComments(snapshot);
+      if (!shown.some(comment => comment.id === commentId)) throw new ApiError(404, "NOT_FOUND", "Tin nhắn đã bị xóa");
+      feed.release(shown);
+      setExpanded(current=>{const next=new Set(current),seen=new Set<string>(),byId=new Map(shown.map(c=>[c.id,c]));next.add(commentId);let parent=byId.get(commentId)?.parentId;
         while(parent&&!seen.has(parent)){seen.add(parent);next.add(parent);parent=byId.get(parent)?.parentId;}return next;});
       setNavigation({commentId,sequence,instant});
     }catch(error){if(sequence!==navigationSequence.current)return;positioning.current=false;setNavigationLoading(false);setNavigationError(error instanceof ApiError&&error.status===404?"Tin nhắn này đã bị xóa hoặc không thuộc phòng":"Chưa mở được tin nhắn. Vui lòng thử lại");}
@@ -211,6 +216,11 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
   const revealCommentRef=useRef(revealComment);revealCommentRef.current=revealComment;
   useLayoutEffect(()=>{
     if(!navigation)return;
+    if (comments.data?.some(comment => comment.id === navigation.commentId && comment.deletedAt)) {
+      cancelNavigation();
+      setNavigationError("Tin nhắn đã bị xóa");
+      return;
+    }
     const box=scrollBox.current,el=document.getElementById(`comment-${navigation.commentId}`);
     if(!box||!el||mobile&&sidebarOpen)return;
     let timer:ReturnType<typeof setTimeout>|undefined,frame=0,observer:ResizeObserver|undefined;
@@ -233,7 +243,7 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
       timer=setTimeout(finish,700);
     });});
     return()=>{cancelAnimationFrame(frame);clearTimeout(timer);observer?.disconnect();};
-  },[navigation,thread,expanded,mobile,sidebarOpen,sort]);
+  },[navigation,thread,expanded,mobile,sidebarOpen,sort,comments.data]);
   useEffect(()=>{const reveal=(event:Event)=>{const detail=(event as CustomEvent<{ideaId:string;commentId:string}>).detail;if(detail?.ideaId===id)void revealCommentRef.current(detail.commentId);};window.addEventListener("ideahub:reveal-comment",reveal);return()=>window.removeEventListener("ideahub:reveal-comment",reveal);},[id]);
   useEffect(()=>{const composer=scrollBox.current?.parentElement?.querySelector<HTMLElement>(".ih-thread-composer");if(!composer)return;const update=()=>composer.parentElement?.style.setProperty("--composer-height",`${composer.getBoundingClientRect().height}px`);const observer=new ResizeObserver(update);observer.observe(composer);update();return()=>observer.disconnect();},[user?.id,!!idea.data]);
   const deepLinkDone=useRef("");
@@ -326,10 +336,11 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
   <main ref={highlightRoot} className="ih-discussion" aria-labelledby="discussion-title" data-highlighting={highlights.active || undefined}
     onClickCapture={highlights.onClick} onKeyDown={highlights.onKeyDown}>
     <section className={`ih-discussion-page${!sidebarOpen ? " ih-aside-collapsed" : ""}`}>
-    <header className={`ih-discussion-header ${headerStyles.header}`} inert={mobile && sidebarOpen}><div className="ih-discussion-heading"><Link className="ih-thread-back" href="/" scroll={false} aria-label="Quay lại bảng ý tưởng"><ChevronLeft size={16} aria-hidden="true"/></Link><h1 id="discussion-title">Thảo luận <span className="ih-comment-count">{comments.data?mergeComments(comments.data,outbox.items).length:(idea.data?.commentCount??0)+outbox.items.length}</span></h1></div><div className={`ih-discussion-actions ${headerStyles.actions}`}><NotificationBell/><HighlightPen active={highlights.active} disabled={!idea.data} onClick={highlights.toggle}/>{user&&<button ref={searchButton} className="ih-about-toggle" aria-label="Tìm trong phòng" aria-expanded={searchOpen&&sidebarOpen} onClick={()=>{if(searchOpen&&sidebarOpen){setSearchOpen(false);if(mobile)setSidebarOpen(false);return;}window.dispatchEvent(new CustomEvent("ideahub:surface-open",{detail:"room-search"}));setSearchOpen(true);setSidebarOpen(true);}}><Search size={17}/></button>}<div className={`ih-discussion-sort ${headerStyles.sort}`}><ArrowDownUp className="ih-sort-compact-icon" size={16} aria-hidden="true"/><span className="ih-sort-caption">Sắp xếp</span><Select label="Sắp xếp bình luận" value={sort} onChange={setSort} disabled={!idea.data} options={[{ value: "old", label: "Cũ nhất" }, { value: "new", label: "Mới nhất" }, { value: "discussed", label: "Bàn luận nhiều nhất" }]}/></div>{!sidebarOpen && <button ref={reveal} className="ih-about-toggle" aria-label="Mở thanh thông tin ý tưởng" aria-controls="idea-panel" aria-expanded={false} onClick={() => toggleSidebar(true)}><PanelRightOpen size={17} aria-hidden="true"/></button>}</div></header>
+    <header className={`ih-discussion-header ${headerStyles.header}`} inert={mobile && sidebarOpen}><div className="ih-discussion-heading"><Link className="ih-thread-back" href="/" scroll={false} aria-label="Quay lại bảng ý tưởng"><ChevronLeft size={16} aria-hidden="true"/></Link><h1 id="discussion-title">Thảo luận <span className="ih-comment-count">{visible?mergeComments(visible,outbox.items).length:(idea.data?.commentCount??0)+outbox.items.length}</span></h1></div><div className={`ih-discussion-actions ${headerStyles.actions}`}><NotificationBell/><HighlightPen active={highlights.active} disabled={!highlights.canEdit} onClick={highlights.toggle}/>{user&&<button ref={searchButton} className="ih-about-toggle" aria-label="Tìm trong phòng" aria-expanded={searchOpen&&sidebarOpen} onClick={()=>{if(searchOpen&&sidebarOpen){setSearchOpen(false);if(mobile)setSidebarOpen(false);return;}window.dispatchEvent(new CustomEvent("ideahub:surface-open",{detail:"room-search"}));setSearchOpen(true);setSidebarOpen(true);}}><Search size={17}/></button>}<div className={`ih-discussion-sort ${headerStyles.sort}`}><ArrowDownUp className="ih-sort-compact-icon" size={16} aria-hidden="true"/><span className="ih-sort-caption">Sắp xếp</span><Select label="Sắp xếp bình luận" value={sort} onChange={setSort} disabled={!idea.data} options={[{ value: "old", label: "Cũ nhất" }, { value: "new", label: "Mới nhất" }, { value: "discussed", label: "Bàn luận nhiều nhất" }]}/></div>{!sidebarOpen && <button ref={reveal} className="ih-about-toggle" aria-label="Mở thanh thông tin ý tưởng" aria-controls="idea-panel" aria-expanded={false} onClick={() => toggleSidebar(true)}><PanelRightOpen size={17} aria-hidden="true"/></button>}</div></header>
     <button type="button" className="ih-aside-scrim" hidden={!sidebarOpen} aria-label="Đóng thanh thông tin ý tưởng" onClick={() => toggleSidebar(false)}/>
     <div className="ih-thread-layout"><div className="ih-thread-main" inert={mobile && sidebarOpen}>{navigationLoading&&<p className="ih-message-navigation-status" role="status">Đang mở tin nhắn…</p>}<section ref={scrollBox} className="ih-thread-comments" data-sort={sort} tabIndex={-1} data-idea-id={id} data-user-id={user?.id} aria-label="Nội dung thảo luận" aria-busy={navigationLoading} onPointerDown={cancelNavigation} onWheel={cancelNavigation} onKeyDown={event=>{if(["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"].includes(event.key))cancelNavigation();}} onScroll={recordScroll}>
       <div className="ih-thread-content">
+      {highlights.error && <p className="ih-inline-error" role="alert">{highlights.error}</p>}
       {error ? <ErrorState error={error} retry={() => { session.refetch(); idea.refetch(); }}/> : !idea.data ? <LoadingState label="Đang mở thảo luận..."/> : <>
         {navigationError&&<p className="ih-inline-error" role="alert">{navigationError}<button className="ih-reply-button" onClick={()=>void revealComment(failedTarget.current)}>Thử lại</button></p>}{mute.error&&<p className="ih-inline-error" role="alert">{mute.error.message}</p>}{pin.error&&<p className="ih-inline-error" role="alert">{pin.error.message}</p>}
         {join.error && <div className="ih-inline-error" role="alert">{join.error.message}<button className="ih-reply-button" onClick={() => join.mutate()} disabled={join.isPending}>Thử tham gia lại</button></div>}
@@ -343,7 +354,7 @@ export function Discussion({ id, requestedComment }: { id: string; requestedComm
     </button> : awayFromLatest && hasMessages && <button type="button" className="ih-new-messages" onClick={() => jumpToLatest(true)}>
       <ArrowDown size={14} aria-hidden="true"/>Về tin mới nhất
     </button>}{idea.data && user && <CommentEditor draftKey={`comment:${id}`} label="Thêm góc nhìn của bạn" members={members.data??[]} pending={false} onSubmit={(text,files,mentions)=>submit(text,null,files,mentions)}/>}</div>
-    <aside ref={panel} hidden={!sidebarOpen} className="ih-thread-aside" id="idea-panel" role={mobile && sidebarOpen ? "dialog" : undefined} aria-modal={mobile && sidebarOpen ? true : undefined} aria-label={searchOpen?"Tìm trong phòng":"Thông tin ý tưởng"}>{searchOpen?<RoomSearch ideaId={id} members={members.data??[]} onReveal={revealComment} onClose={()=>{setSearchOpen(false);if(mobile)setSidebarOpen(false);searchButton.current?.focus();}}/>:<><div className="ih-about-top"><span className="ih-about-label">VỀ Ý TƯỞNG NÀY</span><div className="ih-about-actions"><HighlightPen className="ih-aside-highlight-pen" active={highlights.active} disabled={!idea.data} onClick={highlights.toggle}/><button ref={close} className="ih-about-close" aria-label="Thu gọn thông tin ý tưởng" aria-controls="idea-panel" aria-expanded={true} onClick={() => toggleSidebar(false)}><X size={15} aria-hidden="true"/></button></div></div>{idea.data ? <><HighlightableText as="h2" id="idea-title" source="title" text={idea.data.title}/><HighlightableText className="ih-thread-description" source="description" text={idea.data.description}/><IdeaStatusControl idea={idea.data}/>{user&&idea.data.joined&&<button className="ih-room-mute" disabled={mute.isPending||!settings.data} onClick={()=>mute.mutate(!settings.data?.muted)}>{settings.data?.muted?<BellOff size={14}/>:<Bell size={14}/>}<span>{settings.data?.muted?"Bật thông báo phòng":"Tắt popup và push của phòng"}</span></button>}<div className="ih-about-divider"/><div className="ih-about-label">NGƯỜI KHỞI XƯỚNG</div><div className="ih-post-byline"><Avatar person={idea.data.creator}/><div><span className="ih-thread-owner">{idea.data.creator.name}</span><time dateTime={idea.data.createdAt}>Tạo {relativeTime(idea.data.createdAt)}</time></div></div><div className="ih-about-divider"/><div className="ih-about-members"><strong>{idea.data.memberCount}</strong><span>người tham gia</span></div><div className="ih-about-divider"/><div className="ih-about-label">TAGS</div><div className="ih-about-tags">{idea.data.tags.map(tag => <span key={tag} className="ih-tag">{tag}</span>)}</div><div className="ih-about-divider"/><SharedFiles comments={comments.data??[]} onReveal={revealComment} onImage={setSelectedImage}/><div className="ih-about-divider"/><RecapFiles key={`${id}:${user?.id ?? "guest"}`} ideaId={id} onReveal={revealComment}/>{user?.id===idea.data.creator.id&&<DeleteIdea idea={idea.data}/>}<span className="ih-thread-side-brand">ideahub.</span></>: <p className="ih-thread-empty">{error ? "Thông tin chưa có sẵn" : "Đang tải thông tin..."}</p>}</>}</aside>
+    <aside ref={panel} hidden={!sidebarOpen} className="ih-thread-aside" id="idea-panel" role={mobile && sidebarOpen ? "dialog" : undefined} aria-modal={mobile && sidebarOpen ? true : undefined} aria-label={searchOpen?"Tìm trong phòng":"Thông tin ý tưởng"}>{searchOpen?<RoomSearch ideaId={id} members={members.data??[]} onReveal={revealComment} onClose={()=>{setSearchOpen(false);if(mobile)setSidebarOpen(false);searchButton.current?.focus();}}/>:<><div className="ih-about-top"><span className="ih-about-label">VỀ Ý TƯỞNG NÀY</span><div className="ih-about-actions"><HighlightPen className="ih-aside-highlight-pen" active={highlights.active} disabled={!highlights.canEdit} onClick={highlights.toggle}/><button ref={close} className="ih-about-close" aria-label="Thu gọn thông tin ý tưởng" aria-controls="idea-panel" aria-expanded={true} onClick={() => toggleSidebar(false)}><X size={15} aria-hidden="true"/></button></div></div>{idea.data ? <><HighlightableText as="h2" id="idea-title" source="title" text={idea.data.title}/><HighlightableText className="ih-thread-description" source="description" text={idea.data.description}/><IdeaStatusControl idea={idea.data}/>{user&&idea.data.joined&&<button className="ih-room-mute" disabled={mute.isPending||!settings.data} onClick={()=>mute.mutate(!settings.data?.muted)}>{settings.data?.muted?<BellOff size={14}/>:<Bell size={14}/>}<span>{settings.data?.muted?"Bật thông báo phòng":"Tắt popup và push của phòng"}</span></button>}<div className="ih-about-divider"/><div className="ih-about-label">NGƯỜI KHỞI XƯỚNG</div><div className="ih-post-byline"><Avatar person={idea.data.creator}/><div><span className="ih-thread-owner">{idea.data.creator.name}</span><time dateTime={idea.data.createdAt}>Tạo {relativeTime(idea.data.createdAt)}</time></div></div><div className="ih-about-divider"/><div className="ih-about-members"><strong>{idea.data.memberCount}</strong><span>người tham gia</span></div><div className="ih-about-divider"/><div className="ih-about-label">TAGS</div><div className="ih-about-tags">{idea.data.tags.map(tag => <span key={tag} className="ih-tag">{tag}</span>)}</div><div className="ih-about-divider"/><SharedFiles comments={comments.data??[]} onReveal={revealComment} onImage={setSelectedImage}/><div className="ih-about-divider"/><RecapFiles key={`${id}:${user?.id ?? "guest"}`} ideaId={id} onReveal={revealComment}/>{user?.id===idea.data.creator.id&&<DeleteIdea idea={idea.data}/>}<span className="ih-thread-side-brand">ideahub.</span></>: <p className="ih-thread-empty">{error ? "Thông tin chưa có sẵn" : "Đang tải thông tin..."}</p>}</>}</aside>
     </div>
   </section>{selectedImage&&<AttachmentViewer attachment={selectedImage} onClose={()=>setSelectedImage(null)}/>}
   <p className="ih-sr" role="status">{highlights.notice}</p>{highlights.menu}

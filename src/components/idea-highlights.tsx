@@ -3,7 +3,9 @@
 import { createContext, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { ExternalLink, Highlighter, Trash2 } from "lucide-react";
-import { addHighlight, parseHighlights, type IdeaHighlights, type TextHighlight } from "@/lib/idea-highlights";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "@/lib/api-client";
+import type { HighlightChange, HighlightRange, IdeaHighlights } from "@/lib/idea-highlights";
 import { useFloatingPanel } from "./use-floating-panel";
 import { useSurface } from "./use-surface";
 
@@ -12,15 +14,11 @@ const textSelector = "[data-highlight-source]";
 const regionSelector = ".ih-thread-comments,.ih-thread-aside";
 export const HighlightRanges = createContext<IdeaHighlights>(emptyHighlights);
 
-interface SelectionRange extends TextHighlight {
-  source: string;
-}
-
 function sourceAt(node: Node): HTMLElement | null {
   return (node instanceof Element ? node : node.parentElement)?.closest(textSelector) ?? null;
 }
 
-function selectedHighlights(root: HTMLElement, selection: Selection | null): SelectionRange[] {
+function selectedHighlights(root: HTMLElement, selection: Selection | null): HighlightRange[] {
   if (!selection || selection.isCollapsed || !selection.rangeCount) return [];
   const range = selection.getRangeAt(0);
   const origin = selection.anchorNode && sourceAt(selection.anchorNode);
@@ -35,7 +33,7 @@ function selectedHighlights(root: HTMLElement, selection: Selection | null): Sel
     prefix.setEnd(node, offset);
     return prefix.toString().length;
   };
-  const result: SelectionRange[] = [];
+  const result: HighlightRange[] = [];
   for (const source of sources) {
     if (!range.intersectsNode(source) || !source.getClientRects().length) continue;
     const text = source.textContent ?? "";
@@ -48,62 +46,42 @@ function selectedHighlights(root: HTMLElement, selection: Selection | null): Sel
   return result;
 }
 
-function readHighlights(storageKey: string) {
-  try {
-    return parseHighlights(localStorage.getItem(storageKey) ?? "{}");
-  } catch {
-    return undefined;
-  }
-}
-
-export function useIdeaHighlights(root: RefObject<HTMLElement | null>, ideaId: string, userId: string | undefined) {
-  const storageKey = `ih-highlights:v1:${JSON.stringify([userId ?? null, ideaId])}`;
+export function useIdeaHighlights(root: RefObject<HTMLElement | null>, ideaId: string, userId: string | undefined, joined: boolean, liveInterval: number) {
+  const client = useQueryClient();
+  const path = "/ideas/" + encodeURIComponent(ideaId) + "/highlights";
+  const { data, isError } = useQuery({
+    queryKey: ["idea-highlights", ideaId, userId],
+    queryFn: ({ signal }) => api<IdeaHighlights>(path, { signal }),
+    enabled: !!userId,
+    refetchInterval: liveInterval,
+    refetchOnWindowFocus: "always",
+  });
   const [enabled, setEnabled] = useState(false);
-  const [saved, setSaved] = useState({ key: "", ranges: emptyHighlights });
   const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
   const [target, setTarget] = useState<HighlightTarget | null>(null);
-  const cache = useRef({ ...saved, persisted: true });
-  const ranges = saved.key === storageKey ? saved.ranges : emptyHighlights;
-  const active = enabled && saved.key === storageKey;
+  const ranges = data ?? emptyHighlights;
+  const canEdit = !!userId && joined && !!data;
+  const active = enabled && canEdit;
   const closeMenu = useCallback(() => setTarget(null), []);
 
   useEffect(() => {
-    const sync = () => {
-      const current = { key: storageKey, ranges: readHighlights(storageKey) ?? emptyHighlights };
-      cache.current = { ...current, persisted: true };
-      setSaved(current);
-    };
-    sync();
     setEnabled(false);
     setTarget(null);
     setNotice("");
-    const onStorage = (event: StorageEvent) => {
-      if (event.storageArea === localStorage && (event.key === storageKey || event.key === null)) {
-        sync();
-        setTarget(null);
-      }
-    };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, [storageKey]);
+    setError("");
+  }, [ideaId, userId]);
 
-  const update = useCallback((change: (next: IdeaHighlights) => void, message: string) => {
-    // Incorporate changes from other tabs before writing. Keep a usable in-memory copy when storage is blocked.
-    const cached = cache.current;
-    const fallback = cached.key === storageKey ? cached.ranges : emptyHighlights;
-    const next = { ...(cached.key === storageKey && !cached.persisted ? fallback : readHighlights(storageKey) ?? fallback) };
-    change(next);
-    const current = { key: storageKey, ranges: next };
-    setSaved(current);
+  const update = useCallback(async (change: HighlightChange, message: string) => {
+    setError("");
     try {
-      localStorage.setItem(storageKey, JSON.stringify(next));
-      cache.current = { ...current, persisted: true };
+      await api(path, { method: "POST", body: JSON.stringify(change) });
+      await client.invalidateQueries({ queryKey: ["idea-highlights", ideaId, userId] });
       setNotice(message);
-    } catch {
-      cache.current = { ...current, persisted: false };
-      setNotice("Trình duyệt không lưu được highlight sau khi tải lại trang.");
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Chưa cập nhật được highlight. Hãy thử lại.");
     }
-  }, [storageKey]);
+  }, [client, ideaId, path, userId]);
 
   useEffect(() => {
     const container = root.current;
@@ -116,9 +94,7 @@ export function useIdeaHighlights(root: RefObject<HTMLElement | null>, ideaId: s
       if (!selected.length) return;
       selection?.removeAllRanges();
       setTarget(null);
-      update(next => {
-        for (const range of selected) next[range.source] = addHighlight(next[range.source] ?? [], { start: range.start, end: range.end });
-      }, "Đã tô đoạn đã chọn.");
+      void update({ action: "add", ranges: selected }, "Đã tô đoạn đã chọn.");
     };
     const schedule = (delay: number) => {
       clearTimeout(timer);
@@ -181,30 +157,28 @@ export function useIdeaHighlights(root: RefObject<HTMLElement | null>, ideaId: s
       return;
     }
     const mark = event.target.closest<HTMLElement>(".ih-text-highlight");
-    if (mark) {
+    if (mark && canEdit) {
       event.preventDefault();
       openMenu(mark);
     }
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if ((event.key === "Enter" || event.key === " ") && event.target instanceof HTMLElement && event.target.matches(".ih-text-highlight")) {
+    if (canEdit && (event.key === "Enter" || event.key === " ") && event.target instanceof HTMLElement && event.target.matches(".ih-text-highlight")) {
       event.preventDefault();
       openMenu(event.target);
     }
   }
 
-  const menu = target && saved.key === storageKey && <HighlightMenu key={`${target.source}:${target.start}:${target.end}`} target={target}
-    onClose={closeMenu} onRemove={() => {
-      update(next => {
-        const remaining = (next[target.source] ?? []).filter(range => range.start !== target.start || range.end !== target.end);
-        if (remaining.length) next[target.source] = remaining;
-        else delete next[target.source];
-      }, "Đã xóa highlight.");
-      setTarget(null);
-    }}/>;
+  const menu = canEdit && target && ranges[target.source]?.some(range => range.start === target.start && range.end === target.end) &&
+    <HighlightMenu key={target.source + ":" + target.start + ":" + target.end} target={target} onClose={closeMenu}
+      onRemove={() => {
+        const { source, start, end } = target;
+        void update({ action: "remove", ranges: [{ source, start, end }] }, "Đã xóa highlight.");
+        setTarget(null);
+      }}/>;
 
-  return { ranges, active, notice, toggle, onClick, onKeyDown, menu };
+  return { ranges, active, canEdit, notice, error: error || (isError ? "Chưa tải được highlight chung." : ""), toggle, onClick, onKeyDown, menu };
 }
 
 export function HighlightPen({ active, disabled, onClick, className = "" }: {
@@ -216,7 +190,7 @@ export function HighlightPen({ active, disabled, onClick, className = "" }: {
   </button>;
 }
 
-interface HighlightTarget extends SelectionRange {
+interface HighlightTarget extends HighlightRange {
   element: HTMLElement;
   href?: string;
 }

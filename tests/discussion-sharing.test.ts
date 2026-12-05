@@ -11,6 +11,8 @@ import {sharedContent,sharedLinks} from "../src/lib/shared-content";
 import {createCommentSchema} from "../src/lib/validation";
 import {handleApi} from "../src/server/api";
 import {AuthService,MemoryAuthStore} from "../src/server/auth";
+import { commentStream } from "../src/server/comment-stream";
+import { commentHighlightSource } from "../src/lib/idea-highlights";
 import {SESSION_COOKIE} from "../src/server/session";
 
 for (const mode of ["memory", "postgres"] as const) test(`${mode}: block messages support 10,000 words and owner deletion preserves replies`, async () => {
@@ -70,6 +72,8 @@ for (const mode of ["memory", "postgres"] as const) test(`${mode}: block message
     const repeated = await call(endpoint, {});
     assert.equal((await repeated.json()).deletedAt, tombstone.deletedAt);
     assert.equal((await repo.getCommentContext(room.id, reply.id)).find(comment => comment.id === original.id)?.deletedAt, tombstone.deletedAt);
+    assert.equal((await repo.getIdea(room.id, reader.id)).commentCount, 1);
+    await assert.rejects(repo.getCommentContext(room.id, original.id), { code: "NOT_FOUND" });
     assert.equal((await repo.listComments(room.id)).items.find(comment => comment.id === reply.id)?.parentId, original.id);
     assert.deepEqual(await repo.unreadCommentIds(room.id, reader.id), []);
     assert.equal((await repo.searchComments(room.id, reader.id, "việt", "", 0)).total, 0);
@@ -114,6 +118,66 @@ for(const mode of ["memory","postgres"] as const)test(`${mode}: attachment owner
     await repo.pinComment(room.id,first.id,b.id,true);assert.deepEqual(await repo.getActivity(room.id),after);
     await repo.pinComment(room.id,first.id,a.id,false);assert(!(await repo.listComments(room.id)).items[0].pinnedAt);
   }finally{await db?.close();}
+});
+
+for (const mode of ["memory", "postgres"] as const) test(mode + ": highlights are shared and any member can remove them", async () => {
+  const db = mode === "postgres" ? await embeddedPool() : null;
+  const repo = db ? new PostgresIdeaRepository(db.pool) : new StateIdeaRepository(new MemoryStore());
+  const viewer = db ? new PostgresIdeaRepository(db.pool) : repo;
+  if (db) await db.pool.query("ALTER TABLE public.ideas DROP COLUMN highlights");
+  const auth = new AuthService(new MemoryAuthStore());
+  try {
+    const { user: first } = await auth.google({ subject: "marker-first", name: "An", avatarUrl: null });
+    const { user: second } = await auth.google({ subject: "marker-second", name: "Bình", avatarUrl: null });
+    const { token: firstToken } = await auth.issueSession(first, null);
+    const { token: secondToken } = await auth.issueSession(second, null);
+    const room = await repo.createIdea(first, { title: "Bàn về sản phẩm", description: "Dấu chung", tags: [] });
+    const msg = await repo.createComment(room.id, first, { text: "Tin cần tô đậm" });
+    const source = commentHighlightSource(msg.id, msg.revision);
+    const call = (token: string, body?: unknown, origin = "https://ideahub.test") => handleApi(
+      new Request("https://ideahub.test/api/ideas/" + room.id + "/highlights", {
+        method: body ? "POST" : "GET",
+        headers: { "content-type": "application/json", origin, cookie: SESSION_COOKIE + "=" + token },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      }), ["ideas", room.id, "highlights"], viewer, auth,
+    );
+    const add = { action: "add", ranges: [{ source, start: 0, end: 3 }] };
+    assert.equal((await call("", add)).status, 401);
+    assert.equal((await call(secondToken, add)).status, 403);
+    assert.equal((await call(firstToken, add, "https://different.test")).status, 403);
+    assert.equal((await call(firstToken, { ...add, ranges: [{ ...add.ranges[0], end: 150 }] })).status, 409);
+    await repo.joinIdea(room.id, second.id, second);
+    const initial = await viewer.getActivity(room.id);
+    const stream = commentStream(new Request("https://ideahub.test"), initial, () => viewer.getActivity(room.id), { interval: 5, duration: 4000 });
+    const events = stream.body!.getReader();
+    const decoder = new TextDecoder();
+    const next = async () => {
+      let result = "";
+      while (!result.includes("comments-changed")) {
+        const frame = await events.read();
+        if (frame.done) throw new Error("Missing shared change event");
+        result += decoder.decode(frame.value);
+      }
+    };
+    try {
+      await next();
+      const replies = await Promise.all([
+        call(firstToken, add),
+        call(secondToken, { action: "add", ranges: [{ source, start: 4, end: 7 }] }),
+      ]);
+      assert(replies.every(res => res.status === 200));
+      await next();
+      assert.deepEqual(await (await call(secondToken)).json(), { [source]: [{ start: 0, end: 3 }, { start: 4, end: 7 }] });
+      assert.equal((await call(secondToken, { ...add, action: "remove" })).status, 200);
+      assert.deepEqual(await (await call(firstToken)).json(), { [source]: [{ start: 4, end: 7 }] });
+      const edited = await repo.editComment(room.id, msg.id, first, { text: "Nội dung mới", mentions: [], revision: 0 });
+      assert.equal((await call(firstToken, add)).status, 409);
+      assert.deepEqual(await viewer.listHighlights(room.id), {});
+      assert.equal((await call(firstToken, { action: "add", ranges: [{ source: commentHighlightSource(msg.id, edited.revision), start: 0, end: 3 }] })).status, 200);
+      await repo.deleteComment(room.id, msg.id, first.id);
+      assert.deepEqual(await viewer.listHighlights(room.id), {});
+    } finally { await events.cancel(); }
+  } finally { await db?.close(); }
 });
 
 function requestFile(name:string,contents:BlobPart,type="text/plain"){

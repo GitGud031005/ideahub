@@ -4,6 +4,19 @@ export interface TextHighlight {
 }
 
 export type IdeaHighlights = Record<string, TextHighlight[]>;
+export interface HighlightRange extends TextHighlight { source: string }
+export interface HighlightChange {
+  action: "add" | "remove";
+  ranges: HighlightRange[];
+}
+export const HIGHLIGHT_SOURCE = /^(?:title|description|comment:[a-zA-Z0-9_-]{1,100}:[0-9]{1,10})$/;
+export function commentHighlightSource(id: string, revision?: number) {
+  return "comment:" + id + ":" + (revision ?? 0);
+}
+export function splitHighlightSource(source: string) {
+  const [kind, id, revision] = source.split(":");
+  return kind === "comment" && id ? { id, revision: Number(revision) } : undefined;
+}
 
 export function addHighlight(highlights: TextHighlight[], range: TextHighlight): TextHighlight[] {
   const result: TextHighlight[] = [];
@@ -16,12 +29,4 @@ export function addHighlight(highlights: TextHighlight[], range: TextHighlight):
     }
   }
   return result;
-}
-
-export function parseHighlights(raw: string): IdeaHighlights {
-  const data: unknown = JSON.parse(raw);
-  if (!data || typeof data !== "object" || Array.isArray(data)) return {};
-  return Object.fromEntries(Object.entries(data).filter(([, ranges]) => Array.isArray(ranges) &&
-    ranges.every((range, index) => range && Number.isInteger(range.start) && Number.isInteger(range.end) &&
-      range.end > range.start && range.start >= (index === 0 ? 0 : ranges[index - 1].end))));
 }

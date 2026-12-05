@@ -1,4 +1,5 @@
 import type { Author, EditCommentInput, PushRegistration, CreateCommentInput, CreateIdeaInput, IdeaQuery, JoinedIdeaStatus } from "@/lib/domain";
+import type { HighlightChange } from "@/lib/idea-highlights";
 import type { IdeaRepository } from "./repository";
 import { RedisCache } from "./redis-cache";
 import type { StoredAttachment } from "./attachment-record";
@@ -6,6 +7,11 @@ import type { StoredAttachment } from "./attachment-record";
 /** Never cache authentication, personal read markers, or viewer-specific idea responses. */
 export class CachedIdeaRepository implements IdeaRepository {
   constructor(private inner:IdeaRepository,private cache:RedisCache){}
+  listHighlights(id: string) { return this.inner.listHighlights(id); }
+  async updateHighlights(id: string, userId: string, input: HighlightChange) {
+    await this.inner.updateHighlights(id, userId, input);
+    await this.cache.invalidate();
+  }
   listMembers(id:string,userId:string){return this.inner.listMembers(id,userId);}
   searchComments(id:string,userId:string,q:string,authorId:string,offset:number){return this.inner.searchComments(id,userId,q,authorId,offset);}
   async editComment(id:string,commentId:string,user:Author,input:EditCommentInput){const c=await this.inner.editComment(id,commentId,user,input);await this.cache.invalidate();return c;}
