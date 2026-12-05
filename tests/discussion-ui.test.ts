@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildCommentForest } from "../src/lib/format";
 import { avatarCrop } from "../src/lib/avatar-crop";
+import { commentTables } from "../src/lib/comment-tables";
 import { visibleComments } from "../src/lib/visible-comments";
 import { importLegacyHighlights, legacyHighlightKey } from "../src/lib/legacy-highlights";
 import { addHighlight } from "../src/lib/idea-highlights";
@@ -49,6 +50,32 @@ test("highlights span plain text, mentions and links without changing text offse
   assert.equal((html.match(/tabindex="0"/g) ?? []).length, 2);
   assert.match(html, /class="ih-mention"[^>]*><mark[^>]*>@An<\/mark>/);
   assert.match(html, /data-highlight-href="https:\/\/example\.com\/"/);
+});
+
+test("pasted TSV renders between prose sections with headers, mentions, links and unchanged highlight offsets", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { HighlightableText } = await import("../src/components/comment-text");
+  const { HighlightRanges } = await import("../src/components/idea-highlights");
+  const header = "Bảng\tMột dòng đại diện cho\tCác trường và ý nghĩa";
+  const text = "2. Đọc 20 bảng\r\nA. Chi nhánh\r\n" + header +
+    "\r\nbranch\tMột chi nhánh\t@An kiểm tra https://example.com\r\nloan_ref\tMột khoản vay\tMã khoản vay\r\n" +
+    "B. Đối soát\r\n" + header + "\r\nfield\tMột phần ruộng";
+  const start = text.indexOf("\tMột chi nhánh");
+  const end = text.indexOf(" chi nhánh", start);
+  const mention = text.indexOf("@An");
+  const html = renderToStaticMarkup(createElement(HighlightRanges.Provider, { value: { message: [{ start, end }] } },
+    createElement(HighlightableText, { comment: true, text, source: "message",
+      mentions: [{ userId: "an", name: "An", start: mention, end: mention + 3 }] })));
+  assert.equal(commentTables("Dòng có\t một tab").length, 0);
+  assert.equal(commentTables("Văn bản\nA\tB\tC\nD\tE\tF\tG").length, 0);
+  assert.equal((html.match(/<table\b/g) ?? []).length, 2);
+  assert.equal((html.match(/<th\b/g) ?? []).length, 6);
+  assert.equal((html.match(/<td\b/g) ?? []).length, 9);
+  assert.equal(html.replace(/<[^>]+>/g, ""), text);
+  assert.match(html, /<mark[^>]*tabindex="0"[^>]*>Một<\/mark>/);
+  assert.match(html, /<strong[^>]*data-user-id="an"[^>]*>@An<\/strong>/);
+  assert.match(html, /href="https:\/\/example\.com\/"/);
 });
 
 test("deleted comments disappear while replies move to the nearest visible ancestor", () => {
